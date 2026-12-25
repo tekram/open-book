@@ -11,6 +11,7 @@ import gzip
 import json
 import shutil
 import os
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -201,13 +202,35 @@ def scan(root: Optional[Path] = None) -> List[str]:
 
 
 # ---------------------------------------------------------------- notes
+_SHARED = re.compile(r"^Public(:[0-9TZ:.+\-]{10,40}(,[0-9TZ:.+\-]{10,40}){0,199})$")
+
+
+def sharing(tag: Optional[str]) -> Optional[set]:
+    """What a tag says about who may read the conversation: None = nothing, an empty set = private, else the times of the public messages.
+    The messages are listed one by one, so nothing written or answered after the owner looked can become public by itself."""
+    if tag == "Private":
+        return set()
+    return set(tag[7:].split(",")) if tag and _SHARED.match(tag) else None
+
+
+def public_notes(rows: List[dict]) -> List[dict]:
+    """The messages the owner made public, without verdicts, tags or read marks. Ideas are never public."""
+    key, share = ("study_id", "scope", "rule_id", "symbol", "date"), {}
+    for n in rows:
+        got = sharing(n["tag"]) if n["author"] == "owner" else None
+        if got is not None:
+            share[tuple(n[k] for k in key)] = got
+    return [{**{k: n[k] for k in ("id", *key, "author", "ts", "text")}, "tag": None, "read_at": n["ts"], "gone": n.get("gone")}
+            for n in rows if n["scope"] != "idea" and n["text"] and n["ts"] in share.get(tuple(n[k] for k in key), ())]
+
+
 def clean_note(study_id, scope, *, rule_id=None, symbol=None, date=None, text=None, tag=None, author="owner") -> dict:
     """Checked fields of a note, or ValueError. Used by the laptop and by the website."""
     if scope not in SCOPES:
         raise ValueError("unknown scope")
     if scope == "idea" and tag is not None and not (author == "claude" and tag.split(":")[0] in IDEA_STATES):
         raise ValueError("only the agent sets the state of an idea")
-    if scope != "idea" and tag is not None and tag != "" and tag not in TAGS:
+    if scope != "idea" and tag is not None and tag != "" and tag not in TAGS and not (author == "owner" and not text and sharing(tag) is not None):
         raise ValueError(f"tag must be one of {TAGS}")
     out = dict(study_id=str(study_id or ""), scope=scope, rule_id=str(rule_id or ""), symbol=str(symbol or ""), date=str(date or ""), text=str(text or "").strip(), tag=tag)
     if (scope == "idea") != (out["study_id"] == IDEAS):

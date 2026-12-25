@@ -25,23 +25,36 @@ const go = (h) => { if (location.hash === h) route(); else location.hash = h; };
 // ------------------------------------------------------------------ notes
 const busyOn = (t) => S.agent.state === 'working' && t.msgs.length > 0 && ((S.agent.ids || []).includes(t.msgs[t.msgs.length - 1].id) || (S.agent.at || []).some((k) => k.join('|') === t.k));
 const keyOf = (n) => [n.study_id, n.scope, n.rule_id || '', n.symbol || '', n.date || ''].join('|');
+const shared = (tag) => (tag === 'Private' ? new Set() : /^Public:/.test(tag || '') ? new Set(tag.slice(7).split(',')) : null);
 function threads() {
   const m = new Map();
-  for (const n of S.notes) { const k = keyOf(n); if (!m.has(k)) m.set(k, { k, at: n, msgs: [], tag: '', unread: [], gone: false }); const t = m.get(k);
-    if (n.text) t.msgs.push(n); if (n.tag != null) t.tag = n.tag; if (n.author === 'claude' && !n.read_at) t.unread.push(n.id); t.gone = !!n.gone; t.ts = n.ts; }
+  for (const n of S.notes) { const k = keyOf(n); if (!m.has(k)) m.set(k, { k, at: n, msgs: [], tag: '', share: new Set(), unread: [], gone: false }); const t = m.get(k), pub = shared(n.tag);
+    if (n.text) t.msgs.push(n); if (pub) t.share = pub; else if (n.tag != null) t.tag = n.tag; if (n.author === 'claude' && !n.read_at) t.unread.push(n.id); t.gone = !!n.gone; t.ts = n.ts; }
   for (const t of m.values()) t.wait = t.msgs.length > 0 && t.msgs[t.msgs.length - 1].author === 'owner';
   return m;
 }
-const thread = (at) => threads().get(keyOf(at)) || { msgs: [], tag: '', unread: [], wait: false };
+const thread = (at) => threads().get(keyOf(at)) || { msgs: [], tag: '', share: new Set(), unread: [], wait: false };
 async function reloadNotes() { S.notes = (await api('notes')).notes; lastNote = Math.max(0, ...S.notes.map((n) => n.id)); repaint(); }
 async function save(at, d) { await api('note', { ...at, ...d }); S.off = false; await reloadNotes(); }
 const when = (ts) => new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
+const WHO = OWNER ? 'You' : 'Six7 Alpha';
 const AGENT = () => (/Codex/.test(S.agent.name || '') ? 'Codex' : /Another/.test(S.agent.name || '') ? 'Agent' : 'Claude');
+const said = (m) => el('div', { className: 'msg ' + m.author }, el('b', { textContent: m.author === 'owner' ? WHO : AGENT() }), el('span', { className: 'mute', textContent: '  ' + when(m.ts) }), el('div', { textContent: m.text }));
+/** The owner's switch for one conversation. It shares the messages on screen now; later ones stay private until shared too. */
+function shareRow(at, t) {
+  if (!S.published || at.scope === 'idea' || !t.msgs.length) return null;
+  const n = t.msgs.filter((m) => !t.share.has(m.ts)).length, set = (tag) => (e) => { e.target.disabled = true; save(at, { tag }).catch((er) => { e.target.disabled = false; fail(er); }); };
+  const pub = set('Public:' + t.msgs.map((m) => m.ts).join(',')), b = (textContent, onclick) => el('button', { type: 'button', textContent, onclick });
+  if (n === t.msgs.length) return el('div', { className: 'row' }, b('Make public', pub), el('span', { className: 'mute', textContent: 'Only you can read this. Public means anyone on six7alpha.com can.' }));
+  return el('div', { className: 'row' }, el('span', { className: 'badge good', textContent: 'Public' }), n ? b(n === 1 ? 'Share the new message too' : `Share the ${n} new messages too`, pub) : null, b('Make private', set('Private')), n ? el('span', { className: 'mute', textContent: `${n} not shared yet.` }) : null);
+}
 function threadBox(at, ask) {
-  const k = keyOf(at), list = el('div'), ta = el('textarea', { placeholder: ask, 'aria-label': ask, value: drafts[k] || '' }), btn = el('button', { type: 'button' }), st = el('span', { className: 'mute' });
-  const paint = () => { const t = thread(at);
-    list.replaceChildren(...t.msgs.map((m) => el('div', { className: 'msg ' + m.author }, el('b', { textContent: m.author === 'owner' ? 'You' : AGENT() }), el('span', { className: 'mute', textContent: '  ' + when(m.ts) }), el('div', { textContent: m.text }))));
+  if (!OWNER) { const m = thread(at).msgs; return m.length ? el('div', { className: 'thread' }, ...m.map(said)) : null; }
+  const k = keyOf(at), list = el('div'), ta = el('textarea', { placeholder: ask, 'aria-label': ask, value: drafts[k] || '' }), btn = el('button', { type: 'button' }), st = el('span', { className: 'mute' }), share = el('div');
+  const paint = () => { const t = thread(at), row = shareRow(at, t);
+    share.replaceChildren(...(row ? [row] : []));
+    list.replaceChildren(...t.msgs.map(said));
     btn.textContent = t.msgs.length ? 'Reply' : 'Save note';
     st.textContent = !t.wait ? 'Ctrl+Enter saves' : busyOn(t) ? `${AGENT()} is working on this now.` : S.watching ? 'Saved. A session is reading notes now; the answer shows up here.' : S.agent.auto ? `Saved. ${AGENT()} starts on it by itself; the answer shows up here.` : 'Saved. It waits here until your coding agent runs.';
     if (t.unread.length) setTimeout(() => { if (list.isConnected && !document.hidden) api('read', { ids: t.unread }).then(() => { S.notes.forEach((n) => { if (t.unread.includes(n.id)) n.read_at = 'now'; }); badges(); }).catch(() => {}); }, 2500); };
@@ -49,7 +62,7 @@ function threadBox(at, ask) {
   btn.onclick = async () => { const text = ta.value.trim(); if (!text || btn.disabled) return; btn.disabled = true;
     try { await save(at, { text }); ta.value = ''; delete drafts[k]; store.set('sr_drafts', drafts); } catch (e) { st.textContent = `Not saved: ${e.message}. Your text is kept in this box.`; } finally { btn.disabled = false; } };
   ta.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); btn.click(); } if (e.key === 'Escape') ta.blur(); };
-  paint(); painters.push(paint); return el('div', { className: 'thread' }, list, ta, el('div', { className: 'row' }, btn, st));
+  paint(); painters.push(paint); return el('div', { className: 'thread' }, list, ta, el('div', { className: 'row' }, btn, st), share);
 }
 function tagBox(at) {
   const w = el('div', { className: 'seg', role: 'group', 'aria-label': 'Your verdict' });
@@ -62,12 +75,12 @@ function placeLink(n) { return n.scope === 'idea' ? '#/new-idea' : n.scope === '
 function threadList(only) {
   const ts = [...threads().values()].filter((t) => !only || t.at.study_id === only).sort((a, b) => (b.unread.length > 0) - (a.unread.length > 0) || b.wait - a.wait || (b.msgs.length > 0) - (a.msgs.length > 0) || (a.ts < b.ts ? 1 : -1));
   if (!ts.length) return [el('p', { className: 'mute', textContent: 'No notes yet. Open a study, pick a trade or click a day on the chart, and write one.' })];
-  return ts.map((t) => { const l = t.msgs[t.msgs.length - 1], st = t.unread.length ? 'New answer' : t.wait ? (busyOn(t) ? 'Being worked on' : 'Waiting for an answer') : '';
-    return el('button', { type: 'button', className: 'th' + (t.unread.length ? ' new' : t.wait ? ' wait' : ''), onclick: () => { $('dlg').close(); go(placeLink(t.at)); } },
-      el('span', {}, el('b', { textContent: placeName(t.at) }), t.tag ? el('span', { className: 'badge', style: 'display:inline-block;margin-left:6px', textContent: t.tag.split(':')[0] }) : null),
+  return ts.map((t) => { const l = t.msgs[t.msgs.length - 1], st = !OWNER ? '' : t.unread.length ? 'New answer' : t.wait ? (busyOn(t) ? 'Being worked on' : 'Waiting for an answer') : '';
+    return el('button', { type: 'button', className: 'th' + (!OWNER ? '' : t.unread.length ? ' new' : t.wait ? ' wait' : ''), onclick: () => { $('dlg').close(); go(placeLink(t.at)); } },
+      el('span', {}, el('b', { textContent: placeName(t.at) }), t.tag ? el('span', { className: 'badge', style: 'display:inline-block;margin-left:6px', textContent: t.tag.split(':')[0] }) : null, OWNER && t.share.size ? el('span', { className: 'badge good', style: 'display:inline-block;margin-left:6px', textContent: 'Public' }) : null),
       el('span', { className: 'mute', textContent: studyName(t.at) + (t.at.symbol ? `, rule ${t.at.rule_id}` : '') }),
       t.gone ? el('span', { className: 'mute', textContent: 'This trade is no longer in this version of the study.' }) : null,
-      l ? el('span', { textContent: (l.author === 'owner' ? 'You: ' : AGENT() + ': ') + l.text.slice(0, 160) + (l.text.length > 160 ? '...' : '') }) : null, st ? el('span', { className: 'pen', textContent: st }) : null); });
+      l ? el('span', { textContent: (l.author === 'owner' ? WHO + ': ' : AGENT() + ': ') + l.text.slice(0, 160) + (l.text.length > 160 ? '...' : '') }) : null, st ? el('span', { className: 'pen', textContent: st }) : null); });
 }
 function counts(id) { let un = 0, wait = 0; for (const t of threads().values()) if (!id || t.at.study_id === id) { un += t.unread.length > 0; wait += t.wait; } return { un, wait }; }
 function badges() {
@@ -108,9 +121,9 @@ function home() {
       ['n_rules', 'Rules', (s) => s.n_rules, (s) => String(s.n_rules), 1], ['n_trades', 'Trades', (s) => s.n_trades, (s) => s.n_trades.toLocaleString('en-US'), 1],
       ...(OWNER ? [['un', 'New answers', (s) => n[s.id].un, (s) => (n[s.id].un ? el('span', { className: 'pen', textContent: n[s.id].un }) : '0'), 1], ['wait', 'Waiting', (s) => n[s.id].wait, (s) => String(n[s.id].wait), 1]] : []),
     ], [...S.studies], homeSort, (s) => go(link(s.id)), draw)) : el('p', { textContent: 'No studies yet. Add an idea, or build the example on the Set up page.' }));
-    if (OWNER) inbox.replaceChildren(...threadList()); };
+    if (OWNER) inbox.replaceChildren(...threadList()); else if (S.notes.length) inbox.replaceChildren(el('h2', { textContent: 'Discussions' }), el('p', { className: 'mute', textContent: 'What we asked about single trades, and what the test said.' }), ...threadList()); };
   draw(); painters.push(draw);
-  $('app').replaceChildren(el('div', { className: OWNER ? 'home' : 'home one' }, el('div', {}, el('h1', { textContent: WEB ? 'Open Book' : 'Studies' }), el('p', { className: 'lead', textContent: !WEB ? 'Open a study to step through each buy, sell and stop on the chart, with the reason for it.' : 'Bring a trading idea. We test it in the open, pass or fail, and show every trade. Open a study to step through each buy, sell and stop, with the reason for it.' }), box), OWNER ? el('div', {}, el('h1', { textContent: 'Your notes' }), inbox) : null));
+  $('app').replaceChildren(el('div', { className: OWNER || S.notes.length ? 'home' : 'home one' }, el('div', {}, el('h1', { textContent: WEB ? 'Open Book' : 'Studies' }), el('p', { className: 'lead', textContent: !WEB ? 'Open a study to step through each buy, sell and stop on the chart, with the reason for it.' : 'Bring a trading idea. We test it in the open, pass or fail, and show every trade. Open a study to step through each buy, sell and stop, with the reason for it.' }), box), OWNER ? el('div', {}, el('h1', { textContent: 'Your notes' }), inbox) : S.notes.length ? el('div', {}, inbox) : null));
 }
 
 // ------------------------------------------------------------------ one study
@@ -199,7 +212,7 @@ const key = (k, t) => el('span', { className: 'key' }, swatch(k), t);
 function tools() {
   const D = chart.d.dates, all = () => chart.range(0, D.length), b = (t, f, l) => el('button', { type: 'button', textContent: t, onclick: f, 'aria-label': l || t }), lines = S.study.chart_lines || [];
   $('ctools').replaceChildren(b('\u2212', () => chart.zoom(1.5), 'Zoom out'), b('+', () => chart.zoom(1 / 1.5), 'Zoom in'), b('All years', () => chart.glide(0, D.length)), ...(S.study.adr_days ? [el('label', {}, 'ADR band', el('select', { 'aria-label': 'ADR band around an EMA', title: `How far price is stretched from the EMA, in average daily ranges (${S.study.adr_days} days). Blue: where the rule buys. Orange: where it sells.`, onchange: (e) => { S.band = e.target.value; store.set('sr_band', S.band); overlay(); } }, ...[['rule', "The rule's EMA"], ...lines.filter((l) => l.startsWith('EMA')).map((l) => [l.slice(3), `${l.slice(3)} EMA`]), ['off', 'Off']].map(([v, t]) => el('option', { value: v, textContent: t, selected: String(S.band) === v }))))] : []), ...lines.map((l) => el('label', {}, el('input', { type: 'checkbox', checked: S.show.has(l), onchange: (e) => { if (e.target.checked) S.show.add(l); else S.show.delete(l); overlay(); } }), name(l))),
-    key('buy', 'Buy'), key('sell', 'Sell'), ...(S.rule.trades.some((t) => t.stop_price != null) ? [key('stop', 'Stop')] : []), ...(OWNER ? [key('note', 'Your note')] : []), key('held', 'How much is held'), ...(S.rule.passed.length ? [key('pass', 'Passed on')] : []), ...(S.other ? [key('other', 'Compared rule'), key('oheld', 'Held by it')] : []));
+    key('buy', 'Buy'), key('sell', 'Sell'), ...(S.rule.trades.some((t) => t.stop_price != null) ? [key('stop', 'Stop')] : []), ...(OWNER || S.notes.length ? [key('note', OWNER ? 'Your note' : 'Discussion')] : []), key('held', 'How much is held'), ...(S.rule.passed.length ? [key('pass', 'Passed on')] : []), ...(S.other ? [key('other', 'Compared rule'), key('oheld', 'Held by it')] : []));
   const yr = [...new Set(S.rule.trades.map((t) => t.entry_date.slice(0, 4)))].sort(), sel = (k, lab, os, after) => el('select', { 'aria-label': lab, onchange: (e) => { F[k] = e.target.value; if (after) after(); table(); if (S.view === 'trades') view(); } }, ...os.map(([v, t]) => el('option', { value: v, textContent: t, selected: F[k] === v })));
   if (F.year && !yr.includes(F.year)) F.year = '';
   $('ttools').replaceChildren(sel('year', 'Year', [['', 'All years'], ...yr.map((y) => [y, y])], () => (F.year ? chart.years(F.year + '-01-01', F.year + '-12-31') : all())), sel('result', 'Result', [['', 'Won and lost'], ['won', 'Won'], ['lost', 'Lost'], ['stop', 'Stopped out'], ['open', 'Still open']]),
@@ -218,7 +231,7 @@ function table() {
   $('tcount').textContent = shown.length ? `${shown.length} trades, ${shown.filter((t) => t.net_return > 0).length} won, average ${pct(avg, 2)}` : '';
   const top = $('tbl').scrollTop, w = words(S.rule.trades[0] || { side: 'long' });
   $('tbl').replaceChildren(S.rule.trades.length ? sortable([['entry_date', w[0] === 'Short' ? 'Shorted' : 'Bought', (t) => t.entry_date, (t) => day(t.entry_date) + (t.side === 'trim' ? ' (trim)' : '')], ...(F.all ? [['symbol', 'Stock', (t) => t.symbol, (t) => t.symbol]] : []), ['net_return', 'Result', (t) => t.net_return, (t) => pct(t.net_return), 1], ['worst_dip', 'Worst dip', (t) => t.worst_dip, (t) => (t.worst_dip == null ? '' : pct(t.worst_dip)), 1], ['best_gain', 'Best gain', (t) => t.best_gain, (t) => (t.best_gain == null ? '' : pct(t.best_gain)), 1], ['days', 'Days', (t) => t.days, (t) => String(t.days ?? ''), 1],
-    ['exit_date', w[0] === 'Short' ? 'Covered' : 'Sold', (t) => t.exit_date || '9999', (t) => (t.exit_date ? day(t.exit_date) : 'still open')], ['exit_why', w[0] === 'Short' ? 'Why covered' : 'Why sold', (t) => t.exit_why, (t) => t.exit_why || '', 0, 1], ['period', 'Period', (t) => t.period, (t) => t.period || ''], ...(!OWNER ? [] : [['note', 'Your note', (t) => note(t) || null, (t) => { const x = note(t); return x ? el('span', { className: 'pen', textContent: x.length > 60 ? x.slice(0, 60) + '...' : x }) : ''; }, 0, 1]])],
+    ['exit_date', w[0] === 'Short' ? 'Covered' : 'Sold', (t) => t.exit_date || '9999', (t) => (t.exit_date ? day(t.exit_date) : 'still open')], ['exit_why', w[0] === 'Short' ? 'Why covered' : 'Why sold', (t) => t.exit_why, (t) => t.exit_why || '', 0, 1], ['period', 'Period', (t) => t.period, (t) => t.period || ''], ...(!OWNER && !shown.some(note) ? [] : [['note', OWNER ? 'Your note' : 'Discussion', (t) => note(t) || null, (t) => { const x = note(t); return x ? el('span', { className: 'pen', textContent: x.length > 60 ? x.slice(0, 60) + '...' : x }) : ''; }, 0, 1]])],
   shown, F.sort, openTrade, table, (t) => t === S.trade) : el('p', { className: 'pad mute', textContent: 'This rule moves in steps, so it has no separate trades. The strip under the chart shows how much it held' + (OWNER ? '; click any day to leave a note.' : '.') }));
   $('tbl').scrollTop = top;
 }
@@ -231,7 +244,7 @@ function values(a, b, w) { a = a || {}; b = b || {}; const ks = [...new Set([...
 function periodNote(name, what = 'trade') { const p = (S.study.periods || []).find((x) => x.name === name);
   return el('p', { className: 'warn', textContent: p ? `Period "${name}": ${p.note || 'part of the test'}. An idea taken from this ${what} needs new data before it counts as proven.` : 'The study did not record whether this period was used for testing. Treat an idea from this ' + what + ' as unproven.' }); }
 function side(gone) {
-  painters = []; if (mini) mini.destroy(); mini = null; const s = $('side'), t = S.trade, sec = (h, ...k) => (!OWNER && /^Notes/.test(h || '') ? null : el('section', {}, h ? el('h2', { textContent: h }) : null, ...k)), put = (...k) => s.replaceChildren(...k.filter(Boolean)); s.scrollTop = 0;
+  painters = []; if (mini) mini.destroy(); mini = null; const s = $('side'), t = S.trade, sec = (h, ...k) => (!OWNER && /^Notes/.test(h || '') && !k[0] ? null : el('section', {}, h ? el('h2', { textContent: h }) : null, ...k)), put = (...k) => s.replaceChildren(...k.filter(Boolean)); s.scrollTop = 0;
   if (t || gone) {
     const a = at('trade', { symbol: S.sym, date: t ? t.entry_date : gone });
     if (!t) return put(sec(`Trade bought ${day(gone)}`, el('p', { className: 'warn', textContent: 'This trade is no longer in this version of the study. Your notes on it are kept.' })), sec('Notes', threadBox(a, 'Add to this note')));
@@ -271,7 +284,7 @@ async function route() {
   const p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
   try { if (p[0] === 'new-idea' || (p[0] === 'setup' && !WEB)) await extra(p[0]); else if (p[0]) await openStudy(...p); else { token++; if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; home(); badges(); } } catch (e) { fail(e); if (!chart && p[0]) notice(`Could not open this: ${e.message}`, '#/'); }
 }
-async function load() { const j = await api('list'); Object.assign(S, { studies: j.studies, notes: j.notes, versions: j.versions, errors: j.errors, watching: j.watching, agent: j.agent || {}, suggested: j.suggested || 0, off: false }); lastNote = j.last_note; }
+async function load() { const j = await api('list'); Object.assign(S, { studies: j.studies, notes: j.notes, versions: j.versions, errors: j.errors, watching: j.watching, agent: j.agent || {}, suggested: j.suggested || 0, published: WEB || !!j.published, off: false }); lastNote = j.last_note; }
 let tick = 0;
 async function poll() {
   if (document.hidden && tick++ % 6) return;

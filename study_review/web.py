@@ -57,7 +57,7 @@ def watching() -> bool:
 
 def state() -> dict:
     return {"last_note": db.last_note_id(), "versions": {s["id"]: s["version"] for s in db.studies()},
-            "watching": watching(), "agent": agent.status(), "errors": {**db.IMPORT_ERRORS, **(sync.trouble() if sync else {})}}
+            "watching": watching(), "published": bool(sync and sync.enabled()), "agent": agent.status(), "errors": {**db.IMPORT_ERRORS, **(sync.trouble() if sync else {})}}
 
 
 # ---------------------------------------------------------------- prices
