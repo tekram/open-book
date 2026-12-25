@@ -202,26 +202,20 @@ def scan(root: Optional[Path] = None) -> List[str]:
 
 
 # ---------------------------------------------------------------- notes
-_SHARED = re.compile(r"^Public(:[0-9TZ:.+\-]{10,40}(,[0-9TZ:.+\-]{10,40}){0,199})$")
-
-
-def sharing(tag: Optional[str]) -> Optional[set]:
-    """What a tag says about who may read the conversation: None = nothing, an empty set = private, else the times of the public messages.
-    The messages are listed one by one, so nothing written or answered after the owner looked can become public by itself."""
-    if tag == "Private":
-        return set()
-    return set(tag[7:].split(",")) if tag and _SHARED.match(tag) else None
+SHARING = ("Public", "Private")      # the owner's switch on one conversation; without it a conversation is public
+_KEEP_IN = re.compile(r"[\w.+-]+@[\w-]+\.\w{2,}|(?<![\w-])(sk-|sk_|pk_|ghp_|xkeysib-|AKIA)[-\w]{12,}|[A-Za-z]:[\\/]Users[\\/]|postgres(ql)?://", re.I)
 
 
 def public_notes(rows: List[dict]) -> List[dict]:
-    """The messages the owner made public, without verdicts, tags or read marks. Ideas are never public."""
-    key, share = ("study_id", "scope", "rule_id", "symbol", "date"), {}
+    """What visitors may read: every conversation on a study, unless the owner made it private. Without verdicts, tags or read marks.
+    Ideas are never public. A message with an email address, a key or a folder of this computer in it is left out."""
+    key = ("study_id", "scope", "rule_id", "symbol", "date")
+    closed = {}
     for n in rows:
-        got = sharing(n["tag"]) if n["author"] == "owner" else None
-        if got is not None:
-            share[tuple(n[k] for k in key)] = got
+        if n["tag"] in SHARING and n["author"] == "owner":
+            closed[tuple(n[k] for k in key)] = n["tag"] == "Private"
     return [{**{k: n[k] for k in ("id", *key, "author", "ts", "text")}, "tag": None, "read_at": n["ts"], "gone": n.get("gone")}
-            for n in rows if n["scope"] != "idea" and n["text"] and n["ts"] in share.get(tuple(n[k] for k in key), ())]
+            for n in rows if n["scope"] != "idea" and n["text"] and not closed.get(tuple(n[k] for k in key)) and not _KEEP_IN.search(n["text"])]
 
 
 def clean_note(study_id, scope, *, rule_id=None, symbol=None, date=None, text=None, tag=None, author="owner") -> dict:
@@ -230,7 +224,7 @@ def clean_note(study_id, scope, *, rule_id=None, symbol=None, date=None, text=No
         raise ValueError("unknown scope")
     if scope == "idea" and tag is not None and not (author == "claude" and tag.split(":")[0] in IDEA_STATES):
         raise ValueError("only the agent sets the state of an idea")
-    if scope != "idea" and tag is not None and tag != "" and tag not in TAGS and not (author == "owner" and not text and sharing(tag) is not None):
+    if scope != "idea" and tag is not None and tag != "" and tag not in TAGS and not (author == "owner" and not text and tag in SHARING):
         raise ValueError(f"tag must be one of {TAGS}")
     out = dict(study_id=str(study_id or ""), scope=scope, rule_id=str(rule_id or ""), symbol=str(symbol or ""), date=str(date or ""), text=str(text or "").strip(), tag=tag)
     if (scope == "idea") != (out["study_id"] == IDEAS):

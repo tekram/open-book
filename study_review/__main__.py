@@ -70,7 +70,7 @@ def watch() -> None:
         copy_old()
         for n in db.notes(after=seen):
             seen = max(seen, n["id"])
-            if n["author"] == "owner" and db.sharing(n["tag"]) is None:
+            if n["author"] == "owner" and n["tag"] not in db.SHARING:
                 print("NEW NOTE " + line(n), flush=True)
         time.sleep(3)
 

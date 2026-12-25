@@ -9,19 +9,29 @@ const money = (v) => '$' + (v >= 100 ? Math.round(v).toLocaleString('en-US') : v
 export function growth(study, rule, symbol, bars) {
   const D = bars.dates, C = bars.close, P = study.periods || [], cost = (parseFloat(study.costs) || 0) / 200, first = (d) => { let i = 0; while (i < D.length && D[i] < d) i++; return i; };
   const a = P.length ? first(P[0].start) : 0; let z = D.length - 1; if (P.length) while (z > a && D[z] > P[P.length - 1].end) z--;
-  const ret = new Float64Array(D.length), ix = new Map(D.map((d, i) => [d, i]));
+  const ret = new Float64Array(D.length), inv = new Float64Array(D.length), ix = new Map(D.map((d, i) => [d, i]));
   if (rule.position) { const st = new Map(steps(rule, symbol)); let w = 0;
-    for (let i = a; i <= z; i++) { if (i > a) ret[i] += w * (C[i] / C[i - 1] - 1); const n = st.get(D[i]); if (n != null) { ret[i] -= Math.abs(n - w) * cost; w = n; } }
+    for (let i = a; i <= z; i++) { if (i > a) ret[i] += w * (C[i] / C[i - 1] - 1); inv[i] = Math.abs(w); const n = st.get(D[i]); if (n != null) { ret[i] -= Math.abs(n - w) * cost; w = n; } }
   } else for (const t of rule.trades) { if (t.symbol !== symbol) continue;
     const e = ix.get(t.entry_date), x = t.exit_date ? ix.get(t.exit_date) : z, w = (t.size == null ? 1 : t.size) * (t.side === 'long' ? 1 : -1); if (e == null || x == null) continue;
     const end = t.net_return == null ? t.exit_price : t.entry_price * (1 + (t.side === 'long' ? 1 : -1) * (t.net_return + 2 * cost));   // the trade's own result: a trade sold in two halves has no single sell price
-    let mark = t.entry_price; for (let i = e; i <= x; i++) { const p = i === x ? end : C[i]; ret[i] += w * (p / mark - 1); mark = p; }
+    let mark = t.entry_price; for (let i = e; i <= x; i++) { const p = i === x ? end : C[i]; ret[i] += w * (p / mark - 1); mark = p; if (i > e) inv[i] += Math.abs(w); }
     ret[e] -= Math.abs(w) * cost; ret[x] -= Math.abs(w) * cost; }
-  const out = { dates: D.slice(a, z + 1), rule: [], hold: [] }; let v = 1;
+  const out = { dates: D.slice(a, z + 1), rule: [], hold: [], held: Array.from(inv.subarray(a, z + 1)) }; let v = 1;
   for (let i = a; i <= z; i++) { v = Math.max(0, v * (1 + ret[i])); out.rule.push(v); out.hold.push(C[i] / C[a]); }
   return out;
 }
 export function summary(vals) { let top = 0, dd = 0; for (const v of vals) { top = Math.max(top, v); dd = Math.min(dd, v / top - 1); } return { cagr: Math.pow(vals[vals.length - 1], 252 / Math.max(1, vals.length - 1)) - 1, dd, end: vals[vals.length - 1] }; }
+
+/** Totals for the days from..to (both optional): the rule's line or the hold line, and the trades bought in those days. */
+export function totals(g, key, from, to, trades) {
+  const D = g.dates; let a = 0, z = D.length - 1; while (from && a < z && D[a] < from) a++; while (to && z > a && D[z] > to) z--;
+  const b = Math.max(0, a - 1), vals = g[key].slice(b, z + 1).map((v) => v / g[key][b]), r = vals.slice(1).map((v, i) => (vals[i] > 0 ? v / vals[i] - 1 : 0)), n = r.length, m = r.reduce((s, x) => s + x, 0) / n, sd = Math.sqrt(r.reduce((s, x) => s + (x - m) ** 2, 0) / (n - 1));
+  const out = { ...summary(vals), sharpe: sd > 1e-9 ? (m / sd) * Math.sqrt(252) : null, held: key === 'rule' ? g.held.slice(b + 1, z + 1).reduce((s, x) => s + x, 0) / n : 1 };
+  if (trades) { const T = trades.filter((t) => t.net_return != null && (!from || t.entry_date >= from) && (!to || t.entry_date <= to)).map((t) => t.net_return), sum = (l) => l.reduce((s, x) => s + x, 0), lost = -sum(T.filter((x) => x < 0));
+    Object.assign(out, { n: T.length, win: T.length ? T.filter((x) => x > 0).length / T.length : null, mean: T.length ? sum(T) / T.length : null, pf: lost > 0 ? sum(T.filter((x) => x > 0)) / lost : null, worst: T.length ? Math.min(...T) : null }); }
+  return out;
+}
 
 class Plot {
   constructor(box) {

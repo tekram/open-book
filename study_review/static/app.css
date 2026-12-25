@@ -41,6 +41,7 @@ th.r,td.r{text-align:right}td.wrap{white-space:normal;min-width:200px}tbody tr{c
 /* one study */
 .study{display:grid;grid-template-columns:minmax(0,1fr) clamp(320px,27vw,430px);gap:10px;padding:10px 12px}
 .rulebar{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 22px;align-items:baseline}.rulebar b{font-weight:600}
+#stats{grid-column:1/-1;overflow-x:auto;min-width:0}#stats th,#stats td{padding:4px 12px;position:static}#stats tbody tr{cursor:default}#stats tbody tr:hover{background:none}#stats tr:last-child td{border-bottom:0}#stats p{padding:3px 12px 6px;font-size:13px;border-top:1px solid var(--grid)}#stats .main td{font-weight:600;font-size:16px}#stats .seg button{padding:1px 8px;font-size:13px}#stats .seg button[aria-pressed=true]{color:var(--onink);text-decoration:none}
 #left{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0}
 .cbox{position:relative;height:52vh;min-height:330px;flex:none}.cbox canvas,.mini canvas{display:block;width:100%;height:100%}#chartbox canvas{touch-action:none}
 .mini{display:block;position:relative;width:100%;height:92px;padding:0;overflow:hidden;margin:6px 0}.dot{display:inline-block;width:10px;height:3px;margin-right:7px;vertical-align:middle}
@@ -56,6 +57,6 @@ th.r,td.r{text-align:right}td.wrap{white-space:normal;min-width:200px}tbody tr{c
 textarea{width:100%;min-height:58px;resize:vertical;padding:7px 9px}textarea:focus{outline-color:var(--pen)}.thread .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:4px;font-size:13px}
 dialog{color:var(--ink);background:var(--sheet);border:1px solid var(--line);border-radius:6px;padding:0;width:min(1150px,95vw);max-height:88vh}dialog[open]{display:flex;flex-direction:column}dialog::backdrop{background:#0008}
 .dhead{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}#dlgb{overflow:auto;padding:0 16px 16px}#dlgb .tools{padding:10px 0}
-@media(min-width:1000px){&.fit{height:100vh;display:flex;flex-direction:column;overflow:hidden}&.fit.web{height:max(calc(100vh - 70px),960px)}&.fit #app{flex:1;min-height:0}&.fit .fine{flex:none}.study{height:100%;grid-template-rows:auto minmax(0,1fr)}}
+@media(min-width:1000px){&.fit{height:100vh;display:flex;flex-direction:column;overflow:hidden}&.fit.web{height:max(calc(100vh - 70px),960px)}&.fit #app{flex:1;min-height:0}&.fit .fine{flex:none}.study{height:100%;grid-template-rows:auto auto minmax(0,1fr)}&.fit .cbox{height:auto;flex:0 1 52vh;min-height:220px}&.fit #tbl{min-height:130px}}
 @media(max-width:999px){.home,.study{grid-template-columns:minmax(0,1fr)}.cbox{height:60vh}#tbl{max-height:60vh}}
 }
