@@ -66,3 +66,23 @@ export async function setupPage(ctx) {
   }
   draw(); return box;
 }
+
+/** The bars for a PASS. Read-only here; the open-source copy can change them. */
+export function standardPage(ctx) {
+  const { el, api, S, WEB, REPO } = ctx, box = el('div', { className: 'home one setup' });
+  const text = (r, v, how) => (r.kind === 'how' ? how[v] : r.kind === 'yes' ? (v ? 'Yes' : 'No') : r.id === 'luck' ? `${+(v * 100).toFixed(2)}%` : r.id === 'max_drop' ? (v ? `${+(v * 100).toFixed(1)}%` : 'No limit') : String(v));
+  function draw() {
+    const d = S.standard; if (!d) { box.replaceChildren(el('p', { textContent: 'The standard could not be loaded. Reload the page.' })); return; }
+    const input = (r) => (r.kind === 'how' ? el('select', { 'aria-label': r.name }, ...Object.entries(d.how).map(([v, t]) => el('option', { value: v, textContent: t, selected: v === r.value }))) : r.kind === 'yes' ? el('input', { type: 'checkbox', checked: r.value, 'aria-label': r.name }) : el('input', { type: 'number', step: r.kind === 'whole' ? 1 : 'any', min: r.min, max: r.max, value: r.value, 'aria-label': r.name }));
+    const say = el('p', { className: 'mute', role: 'status' }), ins = d.edit ? d.rows.map((r) => [r, input(r)]) : [];
+    const save = (std, msg) => async (e) => { e.target.disabled = true; try { S.standard = (await api('setup', { do: 'standard', standard: std() })).standard; draw(); box.querySelector('[role=status]').textContent = msg; } catch (er) { say.className = 'neg'; say.textContent = `Not saved: ${er.message}`; e.target.disabled = false; } };
+    const read = () => Object.fromEntries(ins.map(([r, i]) => [r.id, r.kind === 'how' ? i.value : r.kind === 'yes' ? i.checked : i.value === '' ? null : Number(i.value)]));
+    box.replaceChildren(el('div', {}, el('h1', { textContent: 'What a rule must do to pass' }), el('p', { className: 'lead', textContent: 'A rule has to clear every line below, after costs, on years that were not used to choose it. Making money is not enough.' }),
+      d.error ? el('p', { className: 'warn', textContent: d.error }) : null, d.changed.length ? el('p', { className: 'warn', textContent: `You changed: ${d.changed.join(', ')}. Studies you run from now on say so.` }) : null,
+      ...d.rows.map((r, i) => el('section', {}, el('h2', { textContent: r.name }), el('div', { className: 'row' }, d.edit ? ins[i][1] : el('b', { textContent: text(r, r.value, d.how) }), d.edit && r.value !== r.ours ? el('span', { className: 'mute', textContent: `Open Book uses: ${text(r, r.ours, d.how)}` }) : null), el('p', { className: 'mute', textContent: r.why }))),
+      d.edit ? el('div', { className: 'row' }, el('button', { type: 'button', className: 'go', textContent: 'Save my standard', onclick: save(read, 'Saved. It counts for tests you run from now on; finished studies keep the standard they were judged by.') }), el('button', { type: 'button', textContent: 'Back to the Open Book standard', onclick: save(() => ({}), 'Back to the standard Open Book ships with.') })) : null, say,
+      el('section', {}, el('h2', { textContent: 'What the words mean' }), el('p', { textContent: 'PASS: cleared every line once, on past prices. LEAD: cleared every line, but the version was made after those years had been seen, so it needs new days. FAIL: missed at least one line; the study says which. A rule can make money and still be a FAIL. Every study shows both: what it made, and what holding SPY made.' }), el('p', { className: 'mute', textContent: 'Even a PASS is not proof. Older studies here were judged by the rules written in the study itself.' }),
+        WEB && REPO ? el('p', {}, el('a', { href: REPO, textContent: 'Use this standard on your own computer' }), el('span', { className: 'mute', textContent: ', or set your own there.' })) : null)));
+  }
+  draw(); return box;
+}

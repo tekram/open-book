@@ -39,10 +39,11 @@ s.save()
 ## Honest testing
 
 - A signal may only use what was known at that day's close. `shift(-1)`, a full-period average, or a list of today's winners chosen by hindsight all fake a result. `Study` checks every rule for this and stops with "uses future prices"; fix the rule, never work around the check. It cannot see a stock list chosen with hindsight: that one is on you.
-- Choose rules on the days before `judge_from`. Later days are looked at once. After you have seen the result there, changing the rule and testing again on the same days proves nothing: mark such a rule `explore=True` and say so.
+- Choose rules on the days before `judge_from`. Later days are looked at once. After you have seen the result there, changing the rule and testing again on the same days proves nothing. `Study` keeps every version in `tries.json` and calls such a version a LEAD at best. Never edit or delete that file, and never move a study to a new id to escape the count.
+- The bars for a PASS are in `study_review/standard.py`; the owner may have set their own on the "Our standard" page. Never change them yourself. Always give the yearly return next to that of holding SPY.
 - Test few rules. Every extra judged rule makes a lucky pass more likely, and the bar rises with it.
 - A FAIL is a finished, useful answer. Never tune a rule until it passes, and never drop a failed rule from the study.
-- PASS means it met the bars once. Do not call it a strategy to trade, and do not give advice.
+- PASS means it met the bars once. LEAD means it met them on days that had been seen before. Do not call it a strategy to trade, and do not give advice.
 - Report only what you ran.
 
 ## The export format

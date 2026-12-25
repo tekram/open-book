@@ -155,3 +155,66 @@ def test_command_survives_a_folder_with_spaces(home, monkeypatch):
     assert agent.python() == ".venv/bin/python3" and agent.python(True).startswith('"')
     monkeypatch.setattr(agent, "_EXE", home / "python3")
     assert " " not in agent.python()
+
+
+def series(n=900, seed=1, drift=0.0004):
+    c = 100 * np.cumprod(1 + np.random.default_rng(seed).normal(drift, 0.01, n))
+    return frame(c, open_=np.r_[c[0], c[:-1]])
+
+
+def two(monkeypatch, tmp_path, rules, judge=450, own=None, spy=None):
+    from study_review.backtest import Study
+    from study_review import standard
+    if own is not None:
+        monkeypatch.setattr(standard, "load", lambda: standard.check(own))
+    data = {"AAA": series(seed=1), "SPY": series(seed=2) if spy is None else spy}
+    monkeypatch.setattr(prices, "daily", lambda s, *a, **k: data[s])
+    monkeypatch.setattr(prices, "save_copy", lambda *a: None)
+    ix = data["AAA"].index
+    s = Study("tries_bt", "T", idea="x", symbols=["AAA"], start=str(ix[60].date()), judge_from=str(ix[judge].date()))
+    for i, days in rules:
+        s.rule(i, i, buy_text="b", sell_text="s", buy=lambda b: b.close < b.close.shift(), max_days=days)
+    s.save(tmp_path / "st")
+    return {r["id"]: r for r in s.rules}, s
+
+
+EASY = {"min_trades": 1, "min_sharpe": 0, "beat_hold": "off", "beat_spy": "off", "luck": 0.5, "count_tries": False}
+
+
+def test_every_version_counts_and_late_ones_cannot_pass(home, monkeypatch):
+    r, s = two(monkeypatch, home, [("V1", 3)])
+    assert s.doc["tries"] == 1 and not r["V1"]["late"]
+    r, s = two(monkeypatch, home, [("V1", 3)])                                  # same rule again: not a new try
+    assert s.doc["tries"] == 1 and not r["V1"]["late"]
+    r, s = two(monkeypatch, home, [("V2", 5)])                                  # V1 dropped from the script: still counted
+    assert s.doc["tries"] == 2 and r["V2"]["late"] and "after 2 versions" in r["V2"]["finding"]
+    r, s = two(monkeypatch, home, [("V2", 5)], own=EASY)
+    assert r["V2"]["verdict"] in ("LEAD", "FAIL") and r["V2"]["late"]           # still late on a rerun
+    (home / "st/tries.json").write_text("{broken", encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot be counted"):
+        two(monkeypatch, home, [("V1", 3)])
+
+
+def test_making_money_is_not_enough(home, monkeypatch):
+    up = frame(100 * 1.002 ** np.arange(900) * (1 + 0.001 * (np.arange(900) % 2)))
+    std = {**EASY, "beat_spy": "both"}
+    r, s = two(monkeypatch, home, [("V1", 3)], own=std, spy=up)
+    st = r["V1"]["stats"]
+    assert st["spy_cagr"] > 0.4 and r["V1"]["verdict"] == "FAIL" and "holding SPY" in r["V1"]["finding"]
+    assert "(own standard)" in s.doc["verdict"] and "Beats holding the same stocks" in s.doc["standard_note"]
+    r, _ = two(monkeypatch, home, [("V1", 3)], own=std, spy=up.iloc[:500])      # SPY prices missing: never a silent pass
+    assert r["V1"]["verdict"] == "FAIL" and "could not be compared" in r["V1"]["finding"]
+
+
+def test_standard_can_only_be_changed_in_the_open_copy(home, monkeypatch):
+    from study_review import standard
+    post = lambda d: web.handle("POST", "/api/studies/setup", HOST, json.dumps({"do": "standard", "standard": d}).encode())  # noqa: E731
+    monkeypatch.setattr(db, "STANDALONE", False)
+    assert post({"min_trades": 5})[2] == 400 and standard.load() == standard.DEFAULT
+    monkeypatch.setattr(db, "STANDALONE", True)
+    for bad in ({"min_trades": None}, {"beat_spy": "maybe"}, {"luck": 9}, {"count_tries": 1}):
+        assert post(bad)[2] == 400
+    assert post({"min_trades": 5})[2] == 200 and standard.load()["min_trades"] == 5 and standard.changed(standard.load()) == ["Fewest trades"]
+    standard.path().write_text("{", encoding="utf-8")
+    with pytest.raises(ValueError):
+        standard.load()                                                         # broken file: stop, do not fall back quietly

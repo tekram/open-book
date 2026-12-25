@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from . import agent, config, db, prices
+from . import agent, config, db, prices, standard
 
 try:                                    # the parts that belong to six7alpha.com; not in the public repo
     from . import legacy, sync
@@ -57,7 +57,7 @@ def watching() -> bool:
 
 def state() -> dict:
     return {"last_note": db.last_note_id(), "versions": {s["id"]: s["version"] for s in db.studies()},
-            "watching": watching(), "published": bool(sync and sync.enabled()), "agent": agent.status(), "errors": {**db.IMPORT_ERRORS, **(sync.trouble() if sync else {})}}
+            "watching": watching(), "standard": standard.view(), "published": bool(sync and sync.enabled()), "agent": agent.status(), "errors": {**db.IMPORT_ERRORS, **(sync.trouble() if sync else {})}}
 
 
 # ---------------------------------------------------------------- prices
@@ -182,6 +182,9 @@ def _setup(d: dict) -> Response:
             raise ValueError("unknown key")
         config.save(**ch)
         return _json(setup())
+    if what == "standard":
+        standard.save(d.get("standard") or {})
+        return _json({"standard": standard.view()})
     if what == "test_prices":
         return _json({"message": prices.test()})
     if what == "test_agent":

@@ -4,7 +4,7 @@ Bring a trading idea. Your own coding agent tests it, and you see every trade on
 
 - **Say it in plain words.** "Buy QQQ after three red days, sell the first green close." Claude Code, Codex or another coding agent writes the test and runs it on years of prices.
 - **Click any trade and talk back.** "Why did it buy here?" "Try a wider stop." The agent answers in that spot, or tests the change and adds it to the study.
-- **Nothing hidden.** Every buy, sell and stop is on the chart with its reason. Failed ideas stay in the book.
+- **Nothing hidden.** Every buy, sell and stop is on the chart, with the rule behind it and that day's numbers. Failed versions are counted and shown.
 - **Free and yours.** Open source, on your own computer, made for US stocks and ETFs. No account with us, no paid tier, no live trading. You only need your own coding agent.
 
 ![A losing trade on the chart, a note asking whether a stop would have helped, and the tested answer](docs/screenshot.png)
@@ -54,9 +54,11 @@ Yahoo is reached through the unofficial [yfinance](https://github.com/ranaroussi
 ## How a rule is judged
 
 - A signal uses the day's close. The trade happens at the next day's open, after costs.
-- Every rule is checked for peeking: it is run again with the later prices removed, and the study stops if a past signal changes.
+- Every rule is checked for peeking on a sample of days, up to 24 a stock: it is run again with the later prices removed, and the study stops if a past signal changes.
 - The days are split in two. Rules are chosen on the early part and judged once on the later part.
-- PASS needs at least 30 trades, a Sharpe ratio of 0.7 that also matches buy and hold, and timing that beats the same holding pattern moved to random dates. Trying more rules raises that last bar.
+- **Making money is not enough.** PASS needs at least 30 trades, a Sharpe ratio of 0.7, a better Sharpe than holding SPY and than holding the same stocks, and timing that beats the same holding pattern moved to random dates.
+- Every version you save is counted in the study's `tries.json`, and each one raises that last bar. A version made after the later years had been seen can be a LEAD, not a PASS.
+- **Your own standard:** open "What a rule must do to pass" on the first page to change any of these bars. Your studies then say which ones you changed. The defaults are in `study_review/standard.py`.
 
 Most ideas fail. That is the point of testing them. A PASS means a rule met these bars once, on past prices. It is not proof that it will make money. Lists of today's stocks leave out the companies that disappeared, which makes stock-picking tests look better than they were.
 

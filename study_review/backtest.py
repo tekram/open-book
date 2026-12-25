@@ -12,11 +12,14 @@ What it fixes in place, so every study is judged the same way:
 - one position at a time in each stock, long only, the same money in every trade
 - a stop is set when buying, from what was known then; it fills at the stop, or at the open when the day opens below it
 - a rule is judged only on the days from judge_from on; everything earlier is for choosing rules
-- PASS needs 30 trades, a Sharpe of 0.7 and at least buy and hold's, and timing better than the same holding pattern
-  shifted to random dates (p below 0.05 divided by the number of rules tried)
+- PASS is decided by standard.py: enough trades, a Sharpe of 0.7, better than holding SPY and than holding the same stocks, and
+  timing better than the same holding pattern shifted to random dates (p below 0.05 divided by the number of versions tried)
+- every version that was ever saved is kept in tries.json next to the study. A version first tried after the judged days had
+  been seen can be a LEAD at best: it needs new days
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Callable, Dict, List, Optional, Sequence
@@ -24,7 +27,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 import numpy as np
 import pandas as pd
 
-from . import db, prices
+from . import db, prices, standard
 
 
 # ---------------------------------------------------------------- indicators (each uses only the past)
@@ -97,6 +100,14 @@ class Study:
         if adr_days:
             self.doc["adr_days"] = adr_days
         self.rules: List[dict] = []
+        self.std = standard.load()
+        self.spy = None
+        try:
+            c = self.bars["SPY"].close if "SPY" in self.bars else prices.daily("SPY", adjust, end=end).close.astype(float)
+            c.index = pd.DatetimeIndex(c.index)
+            self.spy = c.pct_change()
+        except Exception as ex:  # noqa: BLE001  a price source without SPY: say so in the verdict
+            self.spy_error = f"{type(ex).__name__}: {str(ex)[:120]}"
 
     def _no_peeking(self, name: str, fns: dict) -> None:
         """A signal on day t must be the same when the prices after t do not exist yet."""
@@ -207,38 +218,88 @@ class Study:
             q, n = np.cumprod(1 + got), len(got)
             ex = float(H.mean())
             edge = float((H * K).mean())
+            days_ = pd.concat(days, axis=1).index
+            spy = None if self.spy is None or self.spy.index[-1] < days_[-1] or self.spy.index[0] >= days_[0] else self.spy.reindex(days_).fillna(0).to_numpy()
             rng, k = np.random.default_rng(7), 2000
             sh = np.array([float((np.roll(H, int(g), axis=0) * K).mean()) for g in rng.integers(20, max(21, n - 20), k)]) if n > 60 else np.array([edge])
             r["stats"] = dict(n=len(T), mean=_r(np.mean(T), 5) if T else None, win=_r(np.mean(np.array(T) > 0)) if T else None, cagr=_r(max(q[-1], 1e-9) ** (252 / n) - 1), sharpe=_r(_sharpe(got), 3),
                               dd=_r(float((q / np.maximum.accumulate(np.maximum(q, 1)) - 1).min())), exposure=_r(ex), matched_cagr=_r(float(np.prod(1 + ex * hold)) ** (252 / n) - 1),
-                              p=_r((1 + int((sh >= edge).sum())) / (1 + len(sh))), hold_sharpe=_r(_sharpe(hold), 3), hold_cagr=_r(float(np.prod(1 + hold)) ** (252 / n) - 1))
+                              p=_r((1 + int((sh >= edge).sum())) / (1 + len(sh))), hold_sharpe=_r(_sharpe(hold), 3), hold_cagr=_r(float(np.prod(1 + hold)) ** (252 / n) - 1),
+                              spy_sharpe=None if spy is None else _r(_sharpe(spy), 3), spy_cagr=None if spy is None else _r(float(np.prod(1 + spy)) ** (252 / n) - 1))
         self.rules.append(r)
         return r
 
+    @staticmethod
+    def _mark(r: dict, until: str) -> str:
+        """Fingerprint of a version: its symbols and dates of every trade finished by `until`. New prices do not change it; a changed rule does."""
+        t = sorted((x["symbol"], x["entry_date"], x["exit_date"]) for x in r["trades"] if x["exit_date"] and x["exit_date"] <= until)
+        return hashlib.sha256(json.dumps(t).encode()).hexdigest()[:16]
+
+    def _count_tries(self, fp) -> None:
+        """Adds this run's versions to tries.json and marks the ones that came after the judged days had been seen."""
+        try:
+            self.tries = json.loads(fp.read_text(encoding="utf-8")) if fp.exists() else []
+        except ValueError as ex:
+            raise ValueError(f"{fp} is damaged, so the versions tried cannot be counted: {ex}") from ex
+        seen = max((t["until"] for t in self.tries), default="")
+        until = max(p["end"] for p in self.doc["periods"])
+        judged = next(p["start"] for p in self.doc["periods"] if p["name"] == "judged")
+        for r in self.rules:
+            old = next((t for t in self.tries if t["symbols"] == self.symbols and t["mark"] == self._mark(r, t["until"])), None)
+            if old is None:
+                old = dict(rule=r["id"], name=r["name"], first=f"{pd.Timestamp.now():%Y-%m-%d}", until=until, symbols=self.symbols, mark=self._mark(r, until), late=judged <= seen)
+                self.tries.append(old)
+            r["late"] = bool(old["late"]) and judged <= old["until"]
+        self.doc["tries"] = len(self.tries)
+
     def judge_all(self) -> None:
-        J = [r for r in self.rules if r["status"] == "judged"]
-        bar = 0.05 / max(1, len(J))
+        J, S = [r for r in self.rules if r["status"] == "judged"], self.std
+        n_tries = max(len(J), len(getattr(self, "tries", []))) if S["count_tries"] else 1
+        bar = S["luck"] / max(1, n_tries)
+
+        def beats(how, s, who, label):
+            if how == "off":
+                return []
+            if s.get(who + "_sharpe") is None:
+                return [f"{label} could not be compared ({getattr(self, 'spy_error', 'its prices do not cover the judged days')})"]
+            out = [f"Sharpe {s['sharpe']:.2f} against {s[who + '_sharpe']:.2f} for {label}"] if how in ("risk", "both") and s["sharpe"] <= s[who + "_sharpe"] else []
+            return out + ([f"{s['cagr']:.1%} a year against {s[who + '_cagr']:.1%} for {label}"] if how in ("return", "both") and s["cagr"] <= s[who + "_cagr"] else [])
         for r in J:
             s = r["stats"]
-            fails = [t for bad, t in ((s["n"] < 30, f"only {s['n']} trades (30 needed)"), (s["sharpe"] < .7, f"Sharpe {s['sharpe']:.2f} (0.70 needed)"),
-                                      (s["sharpe"] < s["hold_sharpe"], f"Sharpe below buy and hold's {s['hold_sharpe']:.2f}"), (s["p"] >= bar, f"timing no better than chance (p {s['p']:.3f}, below {bar:.3f} needed)")) if bad]
-            r["verdict"] = "PASS" if not fails else "FAIL"
-            r["finding"] = "Met every bar on days it had never seen. One good test is not proof: watch it on new days before using money." if not fails else "Did not pass: " + "; ".join(fails) + "."
-        ok = [r["name"] for r in J if r["verdict"] == "PASS"]
-        self.doc["verdict"] = f"{len(ok)} of {len(J)} rules PASS: {', '.join(ok)}" if ok else f"{'All ' + str(len(J)) + ' rules' if len(J) > 1 else 'The rule'} FAIL" if J else "Exploration only"
+            fails = [t for bad, t in ((s["n"] < S["min_trades"], f"only {s['n']} trades ({S['min_trades']} needed)"), (s["sharpe"] < S["min_sharpe"], f"Sharpe {s['sharpe']:.2f} ({S['min_sharpe']:.2f} needed)"),
+                                      (s["p"] >= bar, f"timing no better than chance (p {s['p']:.4f}, below {bar:.4f} needed" + (f" after {n_tries} versions)" if n_tries > 1 else ")")),
+                                      (S["max_drop"] and -s["dd"] > S["max_drop"], f"fell {-s['dd']:.0%} from its high ({S['max_drop']:.0%} allowed)")) if bad]
+            fails += beats(S["beat_spy"], s, "spy", "holding SPY") + (beats(S["beat_hold"], s, "hold", "holding the same stocks") if self.symbols != ["SPY"] or S["beat_spy"] == "off" else [])
+            late = S["new_days_only"] and r.get("late")
+            r["verdict"] = "FAIL" if fails else "LEAD" if late else "PASS"
+            r["finding"] = ("Did not pass: " + "; ".join(fails) + "." if fails else "Met every bar, but this version was made after the judged days had been seen. That is a lead, not proof: it needs new days." if late
+                            else "Met every bar on days it had never seen. One good test is not proof: watch it on new days before using money.")
+            if s.get("spy_cagr") is not None:
+                r["finding"] += f" Made {s['cagr']:.1%} a year on the judged days; holding SPY made {s['spy_cagr']:.1%}."
+        ok, lead = ([r["name"] for r in J if r["verdict"] == v] for v in ("PASS", "LEAD"))
+        self.doc["verdict"] = (f"{len(ok)} of {len(J)} rules PASS: {', '.join(ok)}" if ok else f"LEAD, needs new days: {', '.join(lead)}" if lead else
+                               f"{'All ' + str(len(J)) + ' rules' if len(J) > 1 else 'The rule'} FAIL" if J else "Exploration only")
+        self.doc["standard"] = S
+        own = standard.changed(S)
+        if own and J:
+            self.doc["verdict"] += " (own standard)"
+            self.doc["standard_note"] = "Judged by a changed standard: " + ", ".join(own)
 
     def save(self, folder=None) -> None:
-        self.judge_all()
         if not self.rules:
             raise ValueError("no rules to save")
+        fp = (db.studies_dir() / self.id if folder is None else folder)
+        self._count_tries(fp / "tries.json")
+        self.judge_all()
         for s, b in self.bars.items():
             prices.save_copy(self.id, s, b)
-        fp = (db.studies_dir() / self.id if folder is None else folder)
         fp.mkdir(parents=True, exist_ok=True)
         tmp = fp / "review_export.tmp"
         tmp.write_text(json.dumps(dict(format=db.FORMAT, study={**self.doc, "folder": fp.name}, rules=self.rules), separators=(",", ":"), allow_nan=False), encoding="utf-8")
         tmp.replace(fp / "review_export.json")
+        tmp.write_text(json.dumps(self.tries, indent=1), encoding="utf-8")
+        tmp.replace(fp / "tries.json")
         for r in self.rules:
             st = r.get("stats") or {}
-            print(f"{r['id']}: {r['verdict'] or 'exploration'} | {len(r['trades'])} trades ({st.get('n', 0)} judged) | average {st.get('mean') or 0:+.2%} | Sharpe {st.get('sharpe') or 0:.2f} against {st.get('hold_sharpe') or 0:.2f} | {r.get('finding', '')}")
+            print(f"{r['id']}: {r['verdict'] or 'exploration'} | {len(r['trades'])} trades ({st.get('n', 0)} judged) | average {st.get('mean') or 0:+.2%} | Sharpe {st.get('sharpe') or 0:.2f} against {st.get('hold_sharpe') or 0:.2f} held and {st.get('spy_sharpe') or 0:.2f} for SPY | {r.get('finding', '')}")
         print(f"saved {fp / 'review_export.json'}")
