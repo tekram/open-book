@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Open Book</title>
+<script>try{const t=localStorage.getItem("sr_theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<link rel="stylesheet" href="/studies/app.css">
+</head><body class="sr">
+<header class="top" id="sr-top">
+  <a id="home" href="#/">Open Book</a>
+  <div id="crumbs"></div>
+  <span class="grow"></span>
+  <span id="live" role="status"></span>
+  <button id="newb" type="button" class="go">Add an idea</button>
+  <button id="inboxb" type="button">Notes</button>
+  <button id="setupb" type="button">Set up</button>
+  <button id="theme" type="button" aria-label="Switch between light and dark">Theme</button>
+</header>
+<div id="alert" role="alert" hidden></div>
+<main id="app"><p class="pad mute">Loading studies...</p></main>
+<dialog id="dlg" aria-labelledby="dlgt"><div class="dhead"><h2 id="dlgt"></h2><button id="dlgx" type="button">Close</button></div><div id="dlgb"></div></dialog>
+<script type="module" src="/studies/app.js"></script>
+</body></html>

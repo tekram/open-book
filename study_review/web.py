@@ -1,0 +1,224 @@
+"""HTTP routes of the study review page, called from the :8791 server (scripts/replay_base_and_break.py cmd_serve).
+
+handle(method, path, headers, body) returns (body, content type, status), or None when the path is not ours.
+The page files are read per request, so page edits need no server restart; edits to this package do.
+"""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from collections import OrderedDict
+from pathlib import Path
+from typing import Mapping, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+from . import agent, config, db, prices
+
+try:                                    # the parts that belong to six7alpha.com; not in the public repo
+    from . import legacy, sync
+except ImportError:
+    legacy = sync = None
+
+STATIC = Path(__file__).resolve().parent / "static"
+PAGES = {"/studies": ("page.html", "text/html; charset=utf-8"), "/studies/app.js": ("app.js", "text/javascript; charset=utf-8"),
+         "/studies/chart.js": ("chart.js", "text/javascript; charset=utf-8"), "/studies/pages.js": ("pages.js", "text/javascript; charset=utf-8"), "/studies/plots.js": ("plots.js", "text/javascript; charset=utf-8"), "/studies/app.css": ("app.css", "text/css; charset=utf-8")}
+LOCAL = ("127.0.0.1", "localhost")
+WATCH_FRESH = 15            # seconds since the watcher's last sign of life
+Response = Tuple[bytes, str, int]
+
+_BARS: "OrderedDict[tuple, dict]" = OrderedDict()
+_REFRESH = {"t": 0.0}
+_LOCK = threading.Lock()
+
+
+def _json(obj, code: int = 200) -> Response:
+    return json.dumps(obj, allow_nan=False, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", code
+
+
+def refresh() -> None:
+    """Pick up new or rerun studies and notes from the old flat squeeze page. At most every 3 seconds."""
+    with _LOCK:
+        if time.time() - _REFRESH["t"] < 3:
+            return
+        db.scan()
+        if legacy:
+            legacy.sync()
+        _REFRESH["t"] = time.time()
+
+
+def watching() -> bool:
+    try:
+        return time.time() - float(db.get_meta("watcher") or 0) < WATCH_FRESH
+    except ValueError:
+        return False
+
+
+def state() -> dict:
+    return {"last_note": db.last_note_id(), "versions": {s["id"]: s["version"] for s in db.studies()},
+            "watching": watching(), "agent": agent.status(), "errors": {**db.IMPORT_ERRORS, **(sync.trouble() if sync else {})}}
+
+
+# ---------------------------------------------------------------- prices
+def data_end(study: dict) -> Optional[str]:
+    return max((p["end"] for p in study.get("periods") or [] if p.get("end")), default=None)
+
+
+def lines(close, specs) -> dict:
+    """The study's chart_lines as series: EMA5, SMA200, BB20,2 (upper / middle / lower)."""
+    out = {}
+    for s in specs or []:
+        m = re.fullmatch(r"(EMA|SMA)(\d+)", s) or re.fullmatch(r"(BB)(\d+),([\d.]+)", s)
+        if not m:
+            continue
+        n = int(m[2])
+        if m[1] == "EMA":
+            out[s] = [close.ewm(span=n, adjust=False).mean()]
+        else:
+            mid = close.rolling(n).mean()
+            if m[1] == "SMA":
+                out[s] = [mid]
+            else:
+                w = float(m[3]) * close.rolling(n).std(ddof=0)
+                out[s] = [mid + w, mid, mid - w]
+    return out
+
+
+def bars(study: dict, symbol: str) -> dict:
+    """Daily bars and chart lines, adjusted the way the study adjusted them. as_of = the end of the study's data:
+    a dividend paid after the export would otherwise move every candle away from the study's buy and sell prices."""
+    if symbol not in (study.get("symbols") or []):
+        raise ValueError(f"{symbol} is not in this study")
+    key = (study["id"], study["version"], symbol)
+    if key in _BARS:
+        return _BARS[key]
+    end = data_end(study)
+    df = prices.for_study(study, symbol, end)
+    start = min((p["start"] for p in study.get("periods") or [] if p.get("start")), default=None)
+    i0 = max(0, int(df.index.searchsorted(start)) - 60) if start else 0
+
+    def col(s):
+        return [None if v != v else float(f"{v:.6g}") for v in s.iloc[i0:].astype(float)]
+    out = {"dates": [d.strftime("%Y-%m-%d") for d in df.index[i0:]], **{k: col(df[k]) for k in ("open", "high", "low", "close")},
+           "lines": {k: [col(s) for s in v] for k, v in lines(df["close"].astype(float), study.get("chart_lines")).items()}}
+    _BARS[key] = out
+    while len(_BARS) > 24:
+        _BARS.popitem(last=False)
+    return out
+
+
+# ---------------------------------------------------------------- routes
+def _local(headers: Mapping[str, str], post: bool) -> bool:
+    """Only this laptop's own pages: another website open in the browser must not read or write notes."""
+    host = (headers.get("Host") or "").rsplit(":", 1)[0]
+    origin = headers.get("Origin")
+    return host in LOCAL and not (post and (headers.get("X-Study-Review") != "1" or (origin and urlparse(origin).hostname not in LOCAL)))
+
+
+def handle(method: str, path: str, headers: Mapping[str, str], body: bytes = b"") -> Optional[Response]:
+    u = urlparse(path)
+    route = u.path.rstrip("/")
+    if route not in PAGES and not route.startswith("/api/studies/"):
+        return None
+    if not _local(headers, method == "POST"):
+        return _json({"error": "only available from this computer"}, 403)
+    q = {k: v[0] for k, v in parse_qs(u.query).items()}
+    try:
+        if route in PAGES:
+            name, ctype = PAGES[route]
+            return (STATIC / name).read_bytes(), ctype, 200
+        return _post(route, json.loads(body or b"{}")) if method == "POST" else _get(route, q)
+    except KeyError as ex:
+        return _json({"error": f"missing {ex}"}, 400)
+    except ValueError as ex:
+        return _json({"error": str(ex)[:300]}, 400)
+    except Exception as ex:
+        return _json({"error": f"{type(ex).__name__}: {str(ex)[:300]}"}, 500)
+
+
+def _get(route: str, q: dict) -> Response:
+    if route == "/api/studies/poll":
+        refresh()
+        return _json(state())
+    if route == "/api/studies/list":
+        refresh()
+        return _json({**state(), "studies": db.studies(), "notes": db.notes()})
+    if route == "/api/studies/setup":
+        return _json(setup())
+    if route == "/api/studies/notes":
+        return _json({"notes": db.notes()})
+    if route in ("/api/studies/study", "/api/studies/bars"):
+        s = db.study(q["id"])
+        if not s:
+            return _json({"error": "no such study"}, 404)
+        return _json(s if route.endswith("study") else bars(s, q["symbol"]))
+    if route == "/api/studies/rule":
+        r = db.rule(q["id"], q["rule"])
+        return _json(r) if r else _json({"error": "no such rule"}, 404)
+    return _json({"error": "unknown address"}, 404)
+
+
+def setup() -> dict:
+    """What the Setup page needs. Says which keys are saved, never what they are."""
+    cfg = config.load()
+    return {"sources": [{"id": k, "label": v["label"], "help": v["help"], "fields": [{"id": f, "label": t, "saved": bool(config.key(f))} for f, t in v["fields"]]}
+                        for k, v in prices.SOURCES.items() if k != "store" or prices.has_store()],
+            "source": prices.source(), "chosen": bool(cfg["source"]), "csv_dir": str(prices.csv_dir()),
+            "agents": [{"id": k, "label": v, "found": k == "custom" or bool(agent.find(k))} for k, v in agent.AGENTS.items()],
+            "agent": cfg["agent"], "command": cfg["command"], "auto": cfg["auto"], "daily_max": cfg["daily_max"], "runs_today": agent.runs_today(),
+            "example": bool(db.study("example_qqq_dip")), "by_hand": f"Read {agent.GUIDE.relative_to(db.ROOT).as_posix()}, then run `python -m {agent.PKG} waiting` and work through what is waiting.", "folder": str(db.ROOT), "fresh": db.STANDALONE, "starter": sorted(p.name[:-8] for p in db.STARTER.glob("*.json.gz") if not (db.studies_dir() / p.name[:-8]).exists()) if db.STANDALONE else [], "published": bool(sync and sync.enabled())}
+
+
+def _setup(d: dict) -> Response:
+    what = d.get("do")
+    if what == "save":
+        ch = {k: d[k] for k in ("source", "keys", "csv_dir", "agent", "command", "auto", "daily_max") if k in d}
+        if ch.get("source", "yahoo") not in prices.SOURCES or ch.get("agent", "") not in ("", *agent.AGENTS):
+            raise ValueError("unknown choice")
+        if "daily_max" in ch:
+            ch["daily_max"] = min(200, max(1, int(ch["daily_max"])))
+        if not isinstance(ch.get("keys", {}), dict) or set(ch.get("keys", {})) - {f for s in prices.SOURCES.values() for f, _ in s["fields"]}:
+            raise ValueError("unknown key")
+        config.save(**ch)
+        return _json(setup())
+    if what == "test_prices":
+        return _json({"message": prices.test()})
+    if what == "test_agent":
+        return _json({"message": agent.test()})
+    if what == "fresh":
+        if d.get("sure") != "start fresh":
+            raise ValueError("type the words to confirm")
+        if agent.status()["state"] == "working":
+            raise ValueError("your coding agent is working right now. Wait until it is done")
+        return _json({"message": f"Done. The old files were moved to {db.start_fresh()}"})
+    if what == "starter":
+        n = len(db.load_starter())
+        db.scan()
+        return _json({"message": f"{n} studies added"})
+    if what == "example":
+        from .example import build
+        build()
+        db.scan()
+        return _json({"message": "Ready", "study": "example_qqq_dip"})
+    raise ValueError("unknown request")
+
+
+def _post(route: str, d: dict) -> Response:
+    if not isinstance(d, dict):
+        raise ValueError("expected an object")
+    if route == "/api/studies/note":            # the page only ever writes as the owner
+        nid = db.add_note(d["study_id"], d["scope"], rule_id=d.get("rule_id") or "", symbol=d.get("symbol") or "", date=d.get("date") or "",
+                          text=d.get("text") or "", tag=d.get("tag"))
+        return _json({"id": nid})
+    if route == "/api/studies/setup":
+        try:
+            return _setup(d)
+        except ValueError:
+            raise
+        except Exception as ex:                     # a price source or agent that fails is an answer, not a crash
+            raise ValueError(f"{type(ex).__name__}: {str(ex)[:250]}")
+    if route == "/api/studies/read":
+        db.mark_read(d["ids"])
+        return _json({"ok": True})
+    return _json({"error": "unknown address"}, 404)

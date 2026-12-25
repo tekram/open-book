@@ -1,0 +1,295 @@
+// Study review page: studies list, one study (chart, trades, notes), notes inbox. All text goes in as textContent.
+import { Chart, steps, usd, pct, day, words, name } from './chart.js';
+import { Growth, Trades, growth, summary } from './plots.js';
+import { ideasPage, setupPage } from './pages.js';
+
+const $ = (id) => document.getElementById(id);
+const ROOT = document.querySelector('.sr'), WEB = ROOT.dataset.web === '1', OWNER = ROOT.dataset.owner !== '0', USER = OWNER || ROOT.dataset.user === '1', REPO = ROOT.dataset.repo || '';   // the website shows notes to the owner only
+const el = (tag, p = {}, ...kids) => { const e = document.createElement(tag); for (const k in p) { if (k in e) e[k] = p[k]; else if (p[k] != null) e.setAttribute(k, p[k]); } e.append(...kids.filter((x) => x != null)); return e; };
+const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage blocked */ } } };
+const TAGS = ['Good', 'Bad', 'Missed'];
+const VALUE = { s5: 'Stretch from 5 EMA (ADR)', s10: 'Stretch from 10 EMA (ADR)', s20: 'Stretch from 20 EMA (ADR)', e5: '5 EMA ($)', e10: '10 EMA ($)', e20: '20 EMA ($)', lo: 'Lower band ($)', mid: 'Middle band ($)', up: 'Upper band ($)', s200: '200-day average ($)' };
+const S = { studies: [], notes: [], versions: {}, study: null, rule: null, sym: null, other: null, trade: null, date: null, errors: {}, watching: false, off: false, view: 'price', band: store.get('sr_band', 'rule'), byResult: false, agent: {}, suggested: 0, published: WEB };
+const F = { year: '', result: '', note: '', all: false, sort: ['entry_date', 1] };
+let chart = null, plot = null, mini = null, painters = [], lastNote = -1, token = 0;
+const drafts = store.get('sr_drafts', {});
+
+async function api(path, body) {
+  const r = await fetch('/api/studies/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Study-Review': '1' }, body: JSON.stringify(body) } : { cache: 'no-store' });
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || j.detail || r.statusText || `error ${r.status}`); return j;
+}
+const q = (o) => new URLSearchParams(o).toString();
+const link = (...p) => '#/' + p.map((x) => encodeURIComponent(x)).join('/');
+const go = (h) => { if (location.hash === h) route(); else location.hash = h; };
+
+// ------------------------------------------------------------------ notes
+const busyOn = (t) => S.agent.state === 'working' && t.msgs.length > 0 && ((S.agent.ids || []).includes(t.msgs[t.msgs.length - 1].id) || (S.agent.at || []).some((k) => k.join('|') === t.k));
+const keyOf = (n) => [n.study_id, n.scope, n.rule_id || '', n.symbol || '', n.date || ''].join('|');
+function threads() {
+  const m = new Map();
+  for (const n of S.notes) { const k = keyOf(n); if (!m.has(k)) m.set(k, { k, at: n, msgs: [], tag: '', unread: [], gone: false }); const t = m.get(k);
+    if (n.text) t.msgs.push(n); if (n.tag != null) t.tag = n.tag; if (n.author === 'claude' && !n.read_at) t.unread.push(n.id); t.gone = !!n.gone; t.ts = n.ts; }
+  for (const t of m.values()) t.wait = t.msgs.length > 0 && t.msgs[t.msgs.length - 1].author === 'owner';
+  return m;
+}
+const thread = (at) => threads().get(keyOf(at)) || { msgs: [], tag: '', unread: [], wait: false };
+async function reloadNotes() { S.notes = (await api('notes')).notes; lastNote = Math.max(0, ...S.notes.map((n) => n.id)); repaint(); }
+async function save(at, d) { await api('note', { ...at, ...d }); S.off = false; await reloadNotes(); }
+const when = (ts) => new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+const AGENT = () => (/Codex/.test(S.agent.name || '') ? 'Codex' : /Another/.test(S.agent.name || '') ? 'Agent' : 'Claude');
+function threadBox(at, ask) {
+  const k = keyOf(at), list = el('div'), ta = el('textarea', { placeholder: ask, 'aria-label': ask, value: drafts[k] || '' }), btn = el('button', { type: 'button' }), st = el('span', { className: 'mute' });
+  const paint = () => { const t = thread(at);
+    list.replaceChildren(...t.msgs.map((m) => el('div', { className: 'msg ' + m.author }, el('b', { textContent: m.author === 'owner' ? 'You' : AGENT() }), el('span', { className: 'mute', textContent: '  ' + when(m.ts) }), el('div', { textContent: m.text }))));
+    btn.textContent = t.msgs.length ? 'Reply' : 'Save note';
+    st.textContent = !t.wait ? 'Ctrl+Enter saves' : busyOn(t) ? `${AGENT()} is working on this now.` : S.watching ? 'Saved. A session is reading notes now; the answer shows up here.' : S.agent.auto ? `Saved. ${AGENT()} starts on it by itself; the answer shows up here.` : 'Saved. It waits here until your coding agent runs.';
+    if (t.unread.length) setTimeout(() => { if (list.isConnected && !document.hidden) api('read', { ids: t.unread }).then(() => { S.notes.forEach((n) => { if (t.unread.includes(n.id)) n.read_at = 'now'; }); badges(); }).catch(() => {}); }, 2500); };
+  ta.oninput = () => { if (ta.value.trim()) drafts[k] = ta.value; else delete drafts[k]; store.set('sr_drafts', drafts); };
+  btn.onclick = async () => { const text = ta.value.trim(); if (!text || btn.disabled) return; btn.disabled = true;
+    try { await save(at, { text }); ta.value = ''; delete drafts[k]; store.set('sr_drafts', drafts); } catch (e) { st.textContent = `Not saved: ${e.message}. Your text is kept in this box.`; } finally { btn.disabled = false; } };
+  ta.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); btn.click(); } if (e.key === 'Escape') ta.blur(); };
+  paint(); painters.push(paint); return el('div', { className: 'thread' }, list, ta, el('div', { className: 'row' }, btn, st));
+}
+function tagBox(at) {
+  const w = el('div', { className: 'seg', role: 'group', 'aria-label': 'Your verdict' });
+  const paint = () => { const t = thread(at).tag; w.replaceChildren(...TAGS.map((v, i) => el('button', { type: 'button', textContent: v, title: `Key ${i + 1}`, 'aria-pressed': String(t === v), onclick: () => save(at, { tag: t === v ? '' : v }).catch(fail) }))); };
+  paint(); painters.push(paint); return w;
+}
+const studyName = (n) => (n.scope === 'idea' ? { title: 'Idea to test' } : S.studies.find((x) => x.id === n.study_id) || { title: n.study_id }).title;
+const placeName = (n) => (n.scope === 'idea' ? 'Your idea' : n.scope === 'study' ? 'The whole study' : n.symbol ? `${n.symbol} ${n.date.length > 4 ? day(n.date) : n.date}` : `Rule ${n.rule_id}`);
+function placeLink(n) { return n.scope === 'idea' ? '#/new-idea' : n.scope === 'study' ? link(n.study_id) : n.scope === 'rule' ? link(n.study_id, n.rule_id, ...(n.symbol ? [n.symbol] : [])) : link(n.study_id, n.rule_id, n.symbol, n.scope === 'day' ? 'day' : 'trade', n.date); }
+function threadList(only) {
+  const ts = [...threads().values()].filter((t) => !only || t.at.study_id === only).sort((a, b) => (b.unread.length > 0) - (a.unread.length > 0) || b.wait - a.wait || (b.msgs.length > 0) - (a.msgs.length > 0) || (a.ts < b.ts ? 1 : -1));
+  if (!ts.length) return [el('p', { className: 'mute', textContent: 'No notes yet. Open a study, pick a trade or click a day on the chart, and write one.' })];
+  return ts.map((t) => { const l = t.msgs[t.msgs.length - 1], st = t.unread.length ? 'New answer' : t.wait ? (busyOn(t) ? 'Being worked on' : 'Waiting for an answer') : '';
+    return el('button', { type: 'button', className: 'th' + (t.unread.length ? ' new' : t.wait ? ' wait' : ''), onclick: () => { $('dlg').close(); go(placeLink(t.at)); } },
+      el('span', {}, el('b', { textContent: placeName(t.at) }), t.tag ? el('span', { className: 'badge', style: 'display:inline-block;margin-left:6px', textContent: t.tag.split(':')[0] }) : null),
+      el('span', { className: 'mute', textContent: studyName(t.at) + (t.at.symbol ? `, rule ${t.at.rule_id}` : '') }),
+      t.gone ? el('span', { className: 'mute', textContent: 'This trade is no longer in this version of the study.' }) : null,
+      l ? el('span', { textContent: (l.author === 'owner' ? 'You: ' : AGENT() + ': ') + l.text.slice(0, 160) + (l.text.length > 160 ? '...' : '') }) : null, st ? el('span', { className: 'pen', textContent: st }) : null); });
+}
+function counts(id) { let un = 0, wait = 0; for (const t of threads().values()) if (!id || t.at.study_id === id) { un += t.unread.length > 0; wait += t.wait; } return { un, wait }; }
+function badges() {
+  if (!OWNER) { $('inboxb').hidden = true; $('live').textContent = S.off ? 'Connection lost. Trying again.' : ''; return; }
+  $('inboxb').hidden = false;
+  const c = counts(); $('inboxb').textContent = c.un ? `Notes: ${c.un} new answer${c.un > 1 ? 's' : ''}` : c.wait ? `Notes: ${c.wait} waiting` : 'Notes'; $('inboxb').className = c.un ? 'has' : '';
+  $('live').textContent = S.off ? (WEB ? 'Connection lost. Notes cannot be saved right now.' : 'Dashboard server is off. Notes cannot be saved right now.') : S.agent.state === 'working' ? `${AGENT()} is working on your ${(S.agent.ids || S.agent.at || []).length > 1 ? 'notes' : 'note'}` : S.watching ? 'A session is reading notes now' : S.agent.auto ? `${AGENT()} answers notes by itself` : 'Notes wait for your agent'; $('live').className = (S.watching || S.agent.state === 'working') && !S.off ? 'on' : '';
+  $('newb').textContent = S.suggested ? `Add an idea (${S.suggested} from visitors)` : 'Add an idea';
+  const e = Object.entries(S.errors); $('alert').hidden = !e.length; $('alert').textContent = e.map(([f, m]) => `Could not load ${f}: ${m}. The last good version is shown.`).join(' ');
+}
+function repaint() { badges(); painters.forEach((p) => p()); if (S.study && chart) { overlay(); table(); } }
+const cls = (v) => { ROOT.classList.toggle('fit', v); };
+function fail(e) { S.off = e instanceof TypeError; badges(); if (!S.off) { $('alert').hidden = false; $('alert').textContent = e.message; } }
+function dialog(title, ...kids) { $('dlgt').textContent = title; $('dlgb').replaceChildren(...kids); if (!$('dlg').open) $('dlg').showModal(); }
+
+// ------------------------------------------------------------------ sortable tables
+/** cols = [[key, head, value(row), cell(row), right-aligned]]; sort = [key, 1 | -1], changed in place. */
+function sortable(cols, rows, sort, onRow, redraw, isSel) {
+  const c = cols.find((x) => x[0] === sort[0]) || cols[0], val = (r) => c[2](r);
+  rows.sort((a, b) => { const x = val(a), y = val(b); if (x == null || y == null) return (x == null) - (y == null); return (x < y ? -1 : x > y ? 1 : 0) * sort[1]; });
+  const head = el('tr', {}, ...cols.map(([k, h, , , r]) => el('th', { className: r ? 'r' : '', 'aria-sort': k === sort[0] ? (sort[1] > 0 ? 'ascending' : 'descending') : 'none' },
+    el('button', { type: 'button', textContent: h + (k === sort[0] ? (sort[1] > 0 ? ' \u25b4' : ' \u25be') : ''), onclick: () => { if (sort[0] === k) sort[1] *= -1; else { sort[0] = k; sort[1] = 1; } redraw(); } }))));
+  const cell = (x) => (x instanceof Node ? x : document.createTextNode(x ?? ''));
+  return el('table', {}, el('thead', {}, head), el('tbody', {}, ...rows.map((r) => { const tr = el('tr', { onclick: () => onRow(r) }, ...cols.map(([, , , f, right, wrap]) => { const x = f(r); return el('td', { className: (right ? 'r' : '') + (wrap ? ' wrap' : '') + (typeof x === 'string' && x[0] === '\u2212' ? ' neg' : '') }, cell(x)); }));
+    if (isSel && isSel(r)) tr.className = 'sel'; return tr; })));
+}
+const badge = (v) => (v ? el('span', { className: 'badge ' + (/FAIL/.test(v) ? 'fail' : /PASS|LEAD|NEAR/.test(v) ? 'good' : ''), textContent: v }) : '');
+
+// ------------------------------------------------------------------ studies list
+const homeSort = ['date', -1];
+function home() {
+  cls(false); $('crumbs').replaceChildren(); painters = []; document.title = WEB ? 'Open Book | Six7 Alpha' : 'Open Book';
+  const box = el('div'), inbox = el('div');
+  const draw = () => { const n = Object.fromEntries(S.studies.map((s) => [s.id, counts(s.id)]));
+    box.replaceChildren(S.studies.length ? el('div', { className: 'sheet', style: 'overflow-x:auto' }, sortable([
+      ['title', 'Study', (s) => s.title, (s) => el('div', {}, el('a', { href: link(s.id), textContent: s.title, style: 'font-weight:600' }), el('div', { className: 'idea', textContent: s.idea || '' })), 0, 1],
+      ['date', 'Date', (s) => s.date, (s) => day(s.date)], ['verdict', 'Verdict', (s) => s.verdict, (s) => s.verdict || '', 0, 1],
+      ['n_rules', 'Rules', (s) => s.n_rules, (s) => String(s.n_rules), 1], ['n_trades', 'Trades', (s) => s.n_trades, (s) => s.n_trades.toLocaleString('en-US'), 1],
+      ...(OWNER ? [['un', 'New answers', (s) => n[s.id].un, (s) => (n[s.id].un ? el('span', { className: 'pen', textContent: n[s.id].un }) : '0'), 1], ['wait', 'Waiting', (s) => n[s.id].wait, (s) => String(n[s.id].wait), 1]] : []),
+    ], [...S.studies], homeSort, (s) => go(link(s.id)), draw)) : el('p', { textContent: 'No studies yet. Add an idea, or build the example on the Set up page.' }));
+    if (OWNER) inbox.replaceChildren(...threadList()); };
+  draw(); painters.push(draw);
+  $('app').replaceChildren(el('div', { className: OWNER ? 'home' : 'home one' }, el('div', {}, el('h1', { textContent: WEB ? 'Open Book' : 'Studies' }), el('p', { className: 'lead', textContent: !WEB ? 'Open a study to step through each buy, sell and stop on the chart, with the reason for it.' : 'Bring a trading idea. We test it in the open, pass or fail, and show every trade. Open a study to step through each buy, sell and stop, with the reason for it.' }), box), OWNER ? el('div', {}, el('h1', { textContent: 'Your notes' }), inbox) : null));
+}
+
+// ------------------------------------------------------------------ one study
+const ruleMeta = (id) => S.study.rules.find((r) => r.id === id);
+const at = (scope, x = {}) => ({ study_id: S.study.id, scope, rule_id: scope === 'study' ? '' : S.rule.id, ...x });
+const symTrades = () => S.rule.trades.filter((t) => t.symbol === S.sym);
+
+async function openStudy(sid, rid, sym, kind, date) {
+  const me = ++token, fresh = !S.study || S.study.id !== sid || S.study.version !== S.versions[sid];
+  const study = fresh ? await api('study?' + q({ id: sid })) : S.study; if (me !== token) return;
+  const meta = study.rules.find((r) => r.id === rid) || (rid ? null : study.rules[0]);
+  if (rid && !meta) { S.study = null; notice(`The rule "${rid}" is not in this version of the study.`, link(sid)); return; }
+  const newRule = fresh || !S.rule || S.rule.id !== meta.id, rule = newRule ? await api('rule?' + q({ id: sid, rule: meta.id })) : S.rule;
+  if (!study.symbols.includes(sym)) sym = (S.study && S.study.id === sid && S.sym) || study.symbols[0];
+  const newBars = fresh || S.sym !== sym || !chart, bars = newBars ? await api('bars?' + q({ id: sid, symbol: sym })) : null; if (me !== token) return;
+  if (fresh) { S.other = null; F.year = F.result = F.note = ''; F.all = false; F.sort = ['entry_date', 1]; }
+  Object.assign(S, { study, rule, sym }); document.title = `${meta.name}: ${study.title}${WEB ? ' | Six7 Alpha' : ''}`; S.bars = newBars ? bars : S.bars; if (kind) S.view = 'price';
+  if (fresh || newRule || !$('chartbox')) { const v = chart && !newBars ? [...chart.view] : null, old = chart && chart.d; shell(); if (!newBars) { chart.setBars(old); chart.view = v; } }
+  if (newBars) chart.setBars(bars);
+  if (fresh || newRule) S.show = pickLines(meta);
+  S.date = kind === 'day' ? date : null; S.trade = kind === 'trade' ? rule.trades.find((t) => t.symbol === sym && t.entry_date === date) || null : null;
+  const gone = kind === 'trade' && !S.trade;
+  crumbs(); tools(); overlay(); if (S.trade) chart.focus(S.trade); else if (S.date || gone) chart.focusDay(date, true); else { chart.sel = chart.selDay = null; chart.draw(); }
+  if (gone) S.date = null; side(gone ? date : null); table(); view(); badges();
+  const row = document.querySelector('#tbl tr.sel'); if (row) row.scrollIntoView({ block: 'nearest' });
+}
+function notice(text, href) { cls(false); chart = null; $('app').replaceChildren(el('div', { className: 'pad' }, el('p', { textContent: text }), el('p', {}, el('a', { href, textContent: 'Open the study' })))); }
+/** Start with the lines the rule talks about; the rest are one click away. */
+function pickLines(r) {
+  const t = `${r.buy_text} ${r.sell_text}`.toLowerCase(), out = new Set();
+  for (const l of S.study.chart_lines || []) { const m = /^(EMA|SMA)(\d+)$/.exec(l); if (m ? new RegExp(m[1] === 'EMA' ? `\\b${m[2]} ema` : `\\b${m[2]}-day`).test(t) || (m[1] === 'EMA' && /three emas|any one ema/.test(t)) : /band/.test(t)) out.add(l); }
+  return out.size ? out : new Set((S.study.chart_lines || []).slice(0, 1));
+}
+function shell() {
+  if (chart) chart.destroy(); if (plot) plot.destroy(); plot = null; cls(true); painters = [];
+  const box = el('div', { id: 'chartbox', className: 'sheet cbox' }), alt = el('div', { id: 'altbox', className: 'sheet cbox', hidden: true });
+  $('app').replaceChildren(el('div', { className: 'study' }, el('div', { className: 'rulebar', id: 'rulebar' }), el('div', { id: 'left' }, el('div', { className: 'tools', id: 'vtools' }), el('div', { className: 'tools', id: 'ctools' }), box, alt, el('div', { className: 'tools', id: 'ttools' }), el('div', { id: 'tbl', className: 'sheet' })), el('aside', { id: 'side', className: 'sheet', 'aria-label': 'Trade and notes' })));
+  chart = new Chart(box, { onDay: (d) => go(link(S.study.id, S.rule.id, S.sym, 'day', d)), onTrade: openTrade });
+}
+/** What the rule buys and sells on, as [EMA, ADRs]; the band follows the rule's own EMA unless the reader picks another. */
+function band() {
+  const n = S.study.adr_days, L = ruleMeta(S.rule.id).levels || { buy: [], sell: [] }; if (!n || S.band === 'off') return null;
+  const own = [...L.buy, ...L.sell][0], ema = S.band === 'rule' ? own && own[0] : +S.band; if (!ema) return null;
+  const lv = [...L.buy.filter((x) => x[0] === ema).map((x) => ({ k: x[1], side: 'buy' })), ...L.sell.filter((x) => x[0] === ema).map((x) => ({ k: x[1], side: 'sell' }))];
+  return { ema, days: n, levels: lv.length ? lv : [-2, -1, 0, 1, 2].map((k) => ({ k, side: null })) };
+}
+const VIEWS = [['price', 'Price'], ['growth', 'Growth of $1'], ['trades', 'All trades']];
+const grow = (r) => growth(S.study, r, S.sym, S.bars);
+function toView(v) { S.view = v; view(); }
+/** Price chart, growth line, or one bar per trade: same box, one at a time. */
+function view() {
+  const v = S.view, m = ruleMeta(S.rule.id), price = v === 'price';
+  $('vtools').replaceChildren(el('span', { className: 'seg', role: 'group', 'aria-label': 'Chart' }, ...VIEWS.map(([k, t]) => el('button', { type: 'button', textContent: t, 'aria-pressed': String(k === v), onclick: () => toView(k) }))),
+    ...(v === 'trades' ? [el('label', {}, el('input', { type: 'checkbox', checked: S.byResult, onchange: (e) => { S.byResult = e.target.checked; view(); } }), 'Worst to best'), el('span', { className: 'mute', textContent: 'One bar per trade, after costs. The filters below the chart apply here too.' })] : []),
+    ...(v === 'growth' ? [el('span', { className: 'mute', textContent: `${S.sym}, after costs. Idle cash earns nothing and borrowing is free here, so the study's own yearly figures can differ a little.` })] : []));
+  $('ctools').hidden = !price; $('chartbox').hidden = !price; $('altbox').hidden = price;
+  if (price) { if (plot) plot.destroy(); plot = null; return; }
+  const Kind = v === 'growth' ? Growth : Trades; if (!(plot instanceof Kind)) { if (plot) plot.destroy(); plot = v === 'growth' ? new Growth($('altbox'), false, (d) => { S.view = 'price'; go(link(S.study.id, S.rule.id, S.sym, 'day', d)); if (S.date === d) view(); }) : new Trades($('altbox'), openTrade); }
+  if (v === 'growth') { const g = grow(S.rule), a = summary(g.rule), b = summary(g.hold); plot.set(g, { name: m.name, hold: `Buy and hold ${S.sym}`, periods: S.study.periods, other: S.other && grow(S.other), otherName: S.other && ruleMeta(S.other.id).name, label: `Growth of $1 in ${m.name}: ${pct(a.cagr)} a year, largest drop ${pct(a.dd)}. Buy and hold: ${pct(b.cagr)} a year, largest drop ${pct(b.dd)}.` }); }
+  else plot.set(shown, S.trade, S.byResult, `Result of each of ${shown.length} trades. The table below lists the same trades.`);
+}
+const openTrade = (t) => { S.view = 'price'; const h = link(S.study.id, S.rule.id, t.symbol, 'trade', t.entry_date); if (location.hash === h) route(); else location.hash = h; };
+
+function crumbs() {
+  const m = ruleMeta(S.rule.id), y = S.study.symbols;
+  $('crumbs').replaceChildren(el('span', { className: 'mute', textContent: S.study.title }), el('button', { type: 'button', id: 'ruleb', textContent: `${m.name}  \u25be`, title: 'Choose a rule', onclick: () => ruleTable('Rules in this study', (r) => { $('dlg').close(); go(link(S.study.id, r.id, S.sym)); }) }),
+    badge(m.verdict || m.status), ...(y.length > 1 ? [y.length < 9 ? el('span', { className: 'seg' }, ...y.map((s) => el('button', { type: 'button', textContent: s, 'aria-pressed': String(s === S.sym), onclick: () => go(link(S.study.id, S.rule.id, s)) }))) : el('select', { 'aria-label': 'Stock', onchange: (e) => go(link(S.study.id, S.rule.id, e.target.value)) }, ...y.map((s) => el('option', { textContent: s, selected: s === S.sym })))] : []),
+    el('button', { type: 'button', textContent: S.other ? `Compared with ${ruleMeta(S.other.id).name}` : 'Compare', onclick: () => ruleTable('Compare with', async (r) => { $('dlg').close(); try { S.other = r.id === S.rule.id ? null : await api('rule?' + q({ id: S.study.id, rule: r.id })); } catch (e) { fail(e); } crumbs(); tools(); overlay(); view(); }) }),
+    ...(S.other ? [el('button', { type: 'button', textContent: 'Stop comparing', onclick: () => { S.other = null; crumbs(); tools(); overlay(); view(); } })] : []));
+  const w = words(S.rule.trades[0] || { side: 'long' }), sh = w[0] === 'Short', p = (k, v) => (v ? el('span', {}, el('b', { textContent: k + ' ' }), v) : null);
+  $('rulebar').replaceChildren(...[p(sh ? 'Short:' : 'Buy:', m.buy_text), p(sh ? 'Cover:' : 'Sell:', m.sell_text), p('Stop:', m.stop_text)].filter(Boolean));
+}
+const ruleSort = ['ord', 1]; let ruleText = '';
+function ruleTable(title, pick) {
+  const box = el('div'), rows = S.study.rules.map((r, ord) => ({ ...r, ord })), inp = el('input', { type: 'search', placeholder: 'Filter rules by name or text', 'aria-label': 'Filter rules', value: ruleText, size: 34 });
+  const draw = () => { ruleText = inp.value; const w = ruleText.toLowerCase().split(/\s+/).filter(Boolean), hit = rows.filter((r) => { const t = `${r.id} ${r.name} ${r.round} ${r.status} ${r.verdict} ${r.buy_text} ${r.sell_text}`.toLowerCase(); return w.every((x) => t.includes(x)); });
+    box.replaceChildren(sortable([['ord', 'Order', (r) => r.ord, (r) => String(r.ord + 1), 1], ['name', 'Rule', (r) => r.name.toLowerCase(), (r) => el('b', { textContent: r.name, style: 'font-weight:600' }), 0, 1], ['round', 'Round', (r) => r.round, (r) => String(r.round ?? ''), 0, typeof rows[0].round === 'string'],
+      ['verdict', 'Verdict', (r) => r.verdict || r.status, (r) => badge(r.verdict || r.status)], ['n', 'Trades', (r) => r.n, (r) => String(r.n), 1], ['avg', 'Average', (r) => r.avg, (r) => (r.avg == null ? '' : pct(r.avg, 2)), 1], ['win', 'Won', (r) => r.win, (r) => (r.win == null ? '' : Math.round(r.win * 100) + '%'), 1], ['worst', 'Worst', (r) => r.worst, (r) => (r.worst == null ? '' : pct(r.worst)), 1]], hit, ruleSort, pick, draw, (r) => r.id === S.rule.id)); };
+  inp.oninput = draw; draw(); dialog(title, el('div', { className: 'tools' }, inp, el('span', { className: 'mute', textContent: `Averages are after costs and cover every trade in the study, all years${S.study.symbols.length > 1 ? ' and stocks' : ''}. They are not the test result: the verdict is.` })), box); inp.focus();
+}
+
+function swatch(kind) { const NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg'), p = document.createElementNS(NS, 'path'); s.setAttribute('width', 16); s.setAttribute('height', 12); s.setAttribute('aria-hidden', 'true');
+  const [d, a] = { buy: ['M8 1l6 10h-12z', { fill: 'var(--buy)' }], sell: ['M8 11l6 -10h-12z', { fill: 'var(--sell)' }], stop: ['M0 6h16', { stroke: 'var(--stop)', 'stroke-width': 2, 'stroke-dasharray': '4 3' }], note: ['M4 0v12M4 0l10 3.5l-10 3.5', { stroke: 'var(--pen)', fill: 'var(--pen)' }], pass: ['M8 2l5 8h-10z', { stroke: 'var(--mute)', fill: 'none', 'stroke-width': 1.5 }], other: ['M8 1l6 10h-12z', { stroke: 'var(--buy)', fill: 'none', 'stroke-width': 1.5 }], held: ['M0 2h16v10h-16z', { fill: 'var(--hold)' }], oheld: ['M0 6h16', { stroke: 'var(--ink)', 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }] }[kind];
+  p.setAttribute('d', d); for (const k in a) p.setAttribute(k, a[k]); s.append(p); return s; }
+const key = (k, t) => el('span', { className: 'key' }, swatch(k), t);
+function tools() {
+  const D = chart.d.dates, all = () => chart.range(0, D.length), b = (t, f, l) => el('button', { type: 'button', textContent: t, onclick: f, 'aria-label': l || t }), lines = S.study.chart_lines || [];
+  $('ctools').replaceChildren(b('\u2212', () => chart.zoom(1.5), 'Zoom out'), b('+', () => chart.zoom(1 / 1.5), 'Zoom in'), b('All years', () => chart.glide(0, D.length)), ...(S.study.adr_days ? [el('label', {}, 'ADR band', el('select', { 'aria-label': 'ADR band around an EMA', title: `How far price is stretched from the EMA, in average daily ranges (${S.study.adr_days} days). Blue: where the rule buys. Orange: where it sells.`, onchange: (e) => { S.band = e.target.value; store.set('sr_band', S.band); overlay(); } }, ...[['rule', "The rule's EMA"], ...lines.filter((l) => l.startsWith('EMA')).map((l) => [l.slice(3), `${l.slice(3)} EMA`]), ['off', 'Off']].map(([v, t]) => el('option', { value: v, textContent: t, selected: String(S.band) === v }))))] : []), ...lines.map((l) => el('label', {}, el('input', { type: 'checkbox', checked: S.show.has(l), onchange: (e) => { if (e.target.checked) S.show.add(l); else S.show.delete(l); overlay(); } }), name(l))),
+    key('buy', 'Buy'), key('sell', 'Sell'), ...(S.rule.trades.some((t) => t.stop_price != null) ? [key('stop', 'Stop')] : []), ...(OWNER ? [key('note', 'Your note')] : []), key('held', 'How much is held'), ...(S.rule.passed.length ? [key('pass', 'Passed on')] : []), ...(S.other ? [key('other', 'Compared rule'), key('oheld', 'Held by it')] : []));
+  const yr = [...new Set(S.rule.trades.map((t) => t.entry_date.slice(0, 4)))].sort(), sel = (k, lab, os, after) => el('select', { 'aria-label': lab, onchange: (e) => { F[k] = e.target.value; if (after) after(); table(); if (S.view === 'trades') view(); } }, ...os.map(([v, t]) => el('option', { value: v, textContent: t, selected: F[k] === v })));
+  if (F.year && !yr.includes(F.year)) F.year = '';
+  $('ttools').replaceChildren(sel('year', 'Year', [['', 'All years'], ...yr.map((y) => [y, y])], () => (F.year ? chart.years(F.year + '-01-01', F.year + '-12-31') : all())), sel('result', 'Result', [['', 'Won and lost'], ['won', 'Won'], ['lost', 'Lost'], ['stop', 'Stopped out'], ['open', 'Still open']]),
+    ...(!OWNER ? [] : [sel('note', 'Notes', [['', 'With or without notes'], ['any', 'With a note or verdict'], ...TAGS.map((t) => [t, 'Marked ' + t])])]), ...(S.study.symbols.length > 1 ? [el('label', {}, el('input', { type: 'checkbox', checked: F.all, onchange: (e) => { F.all = e.target.checked; table(); if (S.view === 'trades') view(); } }), 'All stocks')] : []),
+    el('span', { id: 'tcount' }), el('span', { className: 'mute', textContent: 'Left / right arrow: previous or next trade.' + (OWNER ? ' N: write a note. 1, 2, 3: Good, Bad, Missed.' : '') }));
+}
+function overlay() {
+  const m = ruleMeta(S.rule.id), notes = new Set([...threads().values()].filter((t) => t.at.study_id === S.study.id && t.at.rule_id === S.rule.id && t.at.symbol === S.sym && (t.at.scope === 'day' || t.at.scope === 'trade') && (t.msgs.length || t.tag)).map((t) => t.at.date));
+  chart.setOverlay({ trades: symTrades(), passed: S.rule.passed.filter((p) => p.symbol === S.sym), steps: steps(S.rule, S.sym), other: S.other && { trades: S.other.trades.filter((t) => t.symbol === S.sym), steps: steps(S.other, S.sym) }, notes, periods: S.study.periods || [], show: S.show, band: band(), label: `${S.sym} daily prices with the trades of ${m.name}. The table below lists the same trades.` });
+}
+let shown = [];
+function table() {
+  const th = threads(), tk = (t) => th.get(keyOf(at('trade', { symbol: t.symbol, date: t.entry_date })));
+  shown = S.rule.trades.filter((t) => { const n = tk(t); return (F.all || t.symbol === S.sym) && (!F.year || t.entry_date.startsWith(F.year)) && (!F.result || (F.result === 'won' ? t.net_return > 0 : F.result === 'lost' ? t.net_return <= 0 : t.exit_kind === F.result)) && (!F.note || (n && (F.note === 'any' ? n.msgs.length || n.tag : n.tag === F.note))); });
+  const note = (t) => { const n = tk(t); const mine = n ? n.msgs.filter((m) => m.author === 'owner').pop() : null; return n ? [n.tag, mine ? mine.text : ''].filter(Boolean).join(': ') : ''; }, avg = shown.length ? shown.reduce((s, t) => s + t.net_return, 0) / shown.length : 0;
+  $('tcount').textContent = shown.length ? `${shown.length} trades, ${shown.filter((t) => t.net_return > 0).length} won, average ${pct(avg, 2)}` : '';
+  const top = $('tbl').scrollTop, w = words(S.rule.trades[0] || { side: 'long' });
+  $('tbl').replaceChildren(S.rule.trades.length ? sortable([['entry_date', w[0] === 'Short' ? 'Shorted' : 'Bought', (t) => t.entry_date, (t) => day(t.entry_date) + (t.side === 'trim' ? ' (trim)' : '')], ...(F.all ? [['symbol', 'Stock', (t) => t.symbol, (t) => t.symbol]] : []), ['net_return', 'Result', (t) => t.net_return, (t) => pct(t.net_return), 1], ['worst_dip', 'Worst dip', (t) => t.worst_dip, (t) => (t.worst_dip == null ? '' : pct(t.worst_dip)), 1], ['best_gain', 'Best gain', (t) => t.best_gain, (t) => (t.best_gain == null ? '' : pct(t.best_gain)), 1], ['days', 'Days', (t) => t.days, (t) => String(t.days ?? ''), 1],
+    ['exit_date', w[0] === 'Short' ? 'Covered' : 'Sold', (t) => t.exit_date || '9999', (t) => (t.exit_date ? day(t.exit_date) : 'still open')], ['exit_why', w[0] === 'Short' ? 'Why covered' : 'Why sold', (t) => t.exit_why, (t) => t.exit_why || '', 0, 1], ['period', 'Period', (t) => t.period, (t) => t.period || ''], ...(!OWNER ? [] : [['note', 'Your note', (t) => note(t) || null, (t) => { const x = note(t); return x ? el('span', { className: 'pen', textContent: x.length > 60 ? x.slice(0, 60) + '...' : x }) : ''; }, 0, 1]])],
+  shown, F.sort, openTrade, table, (t) => t === S.trade) : el('p', { className: 'pad mute', textContent: 'This rule moves in steps, so it has no separate trades. The strip under the chart shows how much it held' + (OWNER ? '; click any day to leave a note.' : '.') }));
+  $('tbl').scrollTop = top;
+}
+
+const fmt = (v) => (typeof v === 'number' ? (Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2)) : v == null ? '' : String(v));
+const kv = (...p) => el('dl', { className: 'kv' }, ...p.filter((x) => x && x[1] != null && x[1] !== '').flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { textContent: v })]));
+function values(a, b, w) { a = a || {}; b = b || {}; const ks = [...new Set([...Object.keys(a), ...Object.keys(b)])], two = Object.keys(b).length > 0; if (!ks.length) return null;
+  return el('table', { className: 'vals' }, el('thead', {}, el('tr', {}, el('th', { textContent: 'Numbers that day' }), el('th', { className: 'r', textContent: 'At the ' + w[0].toLowerCase() }), two ? el('th', { className: 'r', textContent: 'At the ' + w[1].toLowerCase() }) : null)),
+    el('tbody', {}, ...ks.map((k) => el('tr', {}, el('td', { textContent: (S.study.value_labels || {})[k] || VALUE[k] || k }), el('td', { className: 'r', textContent: fmt(a[k]) }), two ? el('td', { className: 'r', textContent: fmt(b[k]) }) : null)))); }
+function periodNote(name, what = 'trade') { const p = (S.study.periods || []).find((x) => x.name === name);
+  return el('p', { className: 'warn', textContent: p ? `Period "${name}": ${p.note || 'part of the test'}. An idea taken from this ${what} needs new data before it counts as proven.` : 'The study did not record whether this period was used for testing. Treat an idea from this ' + what + ' as unproven.' }); }
+function side(gone) {
+  painters = []; if (mini) mini.destroy(); mini = null; const s = $('side'), t = S.trade, sec = (h, ...k) => (!OWNER && /^Notes/.test(h || '') ? null : el('section', {}, h ? el('h2', { textContent: h }) : null, ...k)), put = (...k) => s.replaceChildren(...k.filter(Boolean)); s.scrollTop = 0;
+  if (t || gone) {
+    const a = at('trade', { symbol: S.sym, date: t ? t.entry_date : gone });
+    if (!t) return put(sec(`Trade bought ${day(gone)}`, el('p', { className: 'warn', textContent: 'This trade is no longer in this version of the study. Your notes on it are kept.' })), sec('Notes', threadBox(a, 'Add to this note')));
+    const w = words(t), past = { Buy: 'bought', Sell: 'sold', Trim: 'trimmed', Refill: 'refilled', Short: 'shorted', Cover: 'covered' }, i = chart.ix.get(t.entry_date), off = i == null || t.entry_price < chart.d.low[i] * 0.995 || t.entry_price > chart.d.high[i] * 1.005;
+    const other = t.other_exits ? el('details', {}, el('summary', { textContent: 'Same trade with other exits' }), kv(...Object.entries(t.other_exits))) : null;
+    return put(sec(null, el('h2', { textContent: `${t.symbol}, ${day(t.entry_date)} to ${t.exit_date ? day(t.exit_date) : 'now'}` }), el('div', { className: 'big' + (t.net_return < 0 ? ' neg' : ''), textContent: pct(t.net_return, 2) }), el('p', { className: 'mute', textContent: `after costs, ${t.days} trading day${t.days === 1 ? '' : 's'}${t.size == null ? ', size varies' : t.size !== 1 ? `, on ${t.size}x of the account` : ''}` }), OWNER ? el('div', { style: 'margin-top:8px' }, tagBox(a)) : null),
+      ...(off ? [el('p', { className: 'warn', textContent: 'The buy price is outside that day\'s range on this chart, so the study used other prices. Trust the numbers here, not the marker height.' })] : []),
+      sec(`Why it ${past[w[0]]}`, el('p', { textContent: t.entry_why }), kv(['Price', usd(t.entry_price)], ['Stop', t.stop_price == null ? 'none' : `${usd(t.stop_price)} (${pct(t.stop_price / t.entry_price - 1)})`])),
+      sec(t.exit_date ? `Why it ${past[w[1]]}` : 'Still open', el('p', { textContent: t.exit_why }), kv(['Price', usd(t.exit_price)], ['Worst dip on the way', t.worst_dip == null ? null : pct(t.worst_dip)], ['Best gain on the way', t.best_gain == null ? null : pct(t.best_gain)]), periodNote(t.period)),
+      sec('Notes', threadBox(a, 'What do you think of this trade?')), sec(null, values(t.entry_values, t.exit_values, w), other));
+  }
+  if (S.date) { const i = chart.ix.get(S.date), a = at('day', { symbol: S.sym, date: S.date }), D = chart.d, p = S.rule.passed.find((x) => x.symbol === S.sym && x.date === S.date), per = (S.study.periods || []).find((x) => x.start <= S.date && S.date <= x.end), on = symTrades().find((x) => x.entry_date <= S.date && (!x.exit_date || x.exit_date >= S.date));
+    put(sec(`${S.sym}, ${day(S.date)}`, i == null ? el('p', { className: 'mute', textContent: 'No prices for this day.' }) : kv(['Open', usd(D.open[i])], ['High', usd(D.high[i])], ['Low', usd(D.low[i])], ['Close', usd(D.close[i])], ['Held', Math.round(chart.held(steps(S.rule, S.sym), S.date) * 100) + '%']), on ? el('p', {}, el('a', { href: link(S.study.id, S.rule.id, S.sym, 'trade', on.entry_date), textContent: `Open the trade from ${day(on.entry_date)}` })) : null, OWNER ? el('div', { style: 'margin-top:8px' }, tagBox(a)) : null),
+      ...(p ? [sec('The rule looked and passed', el('p', { textContent: p.why }), kv(['If bought anyway', p.ret == null ? 'could not have bought' : pct(p.ret)]))] : []), sec('Notes', threadBox(a, 'What did you see on this day?'), periodNote(per && per.name, 'day')));
+    if (OWNER && !drafts[keyOf(a)]) s.querySelector('textarea').focus({ preventScroll: true }); return undefined; }
+  const m = ruleMeta(S.rule.id), st = m.stats || {}, P = (x, n) => (x == null ? null : pct(x, n));
+  const mb = el('button', { type: 'button', className: 'mini', 'aria-label': 'Open the growth chart', onclick: () => toView('growth') }), g = grow(S.rule), ga = summary(g.rule), gb = summary(g.hold);
+  const about = sec('About the study', el('p', { className: 'mute', textContent: `${S.study.idea || ''} ${S.study.verdict || ''}. Costs: ${S.study.costs || 'not recorded'}. Fills: ${S.study.fills || 'not recorded'}.` }));
+  put(sec(m.name, el('p', { className: 'mute', textContent: 'Pick a trade in the table or on the chart' + (OWNER ? ', or click any day to leave a note there.' : ', or click any day.') })),
+    sec(`Growth of $1 in ${S.sym}, ${g.dates[0].slice(0, 4)} to ${g.dates[g.dates.length - 1].slice(0, 4)}`, mb, el('table', { className: 'vals' }, el('thead', {}, el('tr', {}, el('th', { textContent: '' }), el('th', { className: 'r', textContent: 'A year' }), el('th', { className: 'r', textContent: 'Largest drop' }))), el('tbody', {}, ...[['This rule', ga, 'buy'], ['Buy and hold', gb, 'ind1']].map(([h, x, col]) => el('tr', {}, el('td', {}, el('i', { className: 'dot', style: `background:var(--${col})` }), h), el('td', { className: 'r', textContent: pct(x.cagr) }), el('td', { className: 'r', textContent: pct(x.dd) })))))), ...(m.finding ? [sec('What the test found', el('p', { textContent: m.finding }))] : []),
+    ...(m.stats ? [sec((S.study.periods || []).some((x) => x.name === 'judged') ? `Test result, ${(S.study.periods.find((x) => x.name === 'judged')).start.slice(0, 4)} on` : 'Test result', kv(['Verdict', m.verdict], ['Trades', st.n], ['Average trade', P(st.mean, 2)], ['Won', st.win == null ? null : Math.round(st.win * 100) + '%'], ['Yearly return', P(st.cagr)], ['Same exposure, no timing', P(st.matched_cagr)], ['Sharpe', st.sharpe == null ? null : st.sharpe.toFixed(2)], ['Largest drop', P(st.dd)], ['p-value (lower is better)', st.p == null ? null : st.p.toFixed(3)]))] : m.status === 'exploration' ? [el('p', { className: 'warn', textContent: 'Exploration only: looked at while choosing rules, never judged.' })] : []),
+    sec('Notes on this rule', threadBox(at('rule'), 'What should this rule do differently?')), ...[...threads().values()].filter((x) => x.at.study_id === S.study.id && x.at.scope === 'rule' && x.at.rule_id === S.rule.id && x.at.symbol).map((x) => sec(`Notes on ${x.at.symbol} ${x.at.date}`, threadBox(x.at, 'Reply'))),
+    about, sec('Notes on the whole study', ...[...threads().values()].filter((x) => x.at.study_id === S.study.id && x.at.scope === 'study' && x.at.date).map((x) => threadBox(x.at, 'Reply')), threadBox(at('study', { rule_id: '' }), 'What do you think of the study?')));
+  mini = new Growth(mb, true, () => {}); mini.set(g, { name: m.name, hold: 'Buy and hold', label: 'Growth of the rule against buy and hold' });
+  return undefined;
+}
+function step(n) { if (!shown.length) return; const i = shown.indexOf(S.trade); openTrade(shown[i < 0 ? (n > 0 ? 0 : shown.length - 1) : Math.min(Math.max(i + n, 0), shown.length - 1)]); }
+
+// ------------------------------------------------------------------ start, address, keys, live updates
+async function extra(which) {
+  const me = ++token; if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; cls(false); painters = []; $('crumbs').replaceChildren(); document.title = which === 'setup' ? 'Set up' : 'Add an idea';
+  const ctx = { el, api, S, WEB, OWNER, USER, REPO, threads, threadBox, painters, save, when, link, go, store, fail, badges, reloadNotes, reload: load, published: () => (WEB ? OWNER : S.published) };
+  if (!WEB && which === 'new-idea') { try { S.published = (await api('setup')).published; } catch (e) { /* the page works without it */ } }
+  const page = which === 'setup' ? await setupPage(ctx) : ideasPage(ctx); if (me === token) { $('app').replaceChildren(page); badges(); }
+}
+async function route() {
+  const p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+  try { if (p[0] === 'new-idea' || (p[0] === 'setup' && !WEB)) await extra(p[0]); else if (p[0]) await openStudy(...p); else { token++; if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; home(); badges(); } } catch (e) { fail(e); if (!chart && p[0]) notice(`Could not open this: ${e.message}`, '#/'); }
+}
+async function load() { const j = await api('list'); Object.assign(S, { studies: j.studies, notes: j.notes, versions: j.versions, errors: j.errors, watching: j.watching, agent: j.agent || {}, suggested: j.suggested || 0, off: false }); lastNote = j.last_note; }
+let tick = 0;
+async function poll() {
+  if (document.hidden && tick++ % 6) return;
+  try { const j = await api('poll'), w = j.watching !== S.watching || S.off || JSON.stringify(j.agent || {}) !== JSON.stringify(S.agent) || (j.suggested || 0) !== S.suggested; S.watching = j.watching; S.agent = j.agent || {}; S.suggested = j.suggested || 0; S.errors = j.errors; S.off = false;
+    if (JSON.stringify(j.versions) !== JSON.stringify(S.versions)) { await load(); await route(); } else if (j.last_note !== lastNote) await reloadNotes(); else if (w) { badges(); painters.forEach((f) => f()); } } catch (e) { fail(e); }
+}
+addEventListener('hashchange', route);
+addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || $('dlg').open || !S.study || !chart || /TEXTAREA|INPUT|SELECT/.test(e.target.tagName)) return;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); step(e.key === 'ArrowRight' ? 1 : -1); }
+  else if (!OWNER) return;
+  else if (e.key.toLowerCase() === 'n') { const t = document.querySelector('#side textarea'); if (t) { e.preventDefault(); t.focus(); t.scrollIntoView({ block: 'nearest' }); } }
+  else if ('123'.includes(e.key) && (S.trade || S.date)) { const b = document.querySelectorAll('#side .seg button')[e.key - 1]; if (b) b.click(); }
+});
+$('newb').onclick = () => go('#/new-idea'); if (!WEB) $('setupb').onclick = () => go('#/setup');
+if (WEB && location.search === '?new-idea') { history.replaceState(null, '', '/studies#/new-idea'); }
+$('inboxb').onclick = () => dialog('Your notes', el('div', { style: 'padding-top:12px' }, ...threadList()));
+$('dlgx').onclick = () => $('dlg').close();
+if (!WEB) $('theme').onclick = () => { const r = document.documentElement, dark = r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches; r.dataset.theme = dark ? 'light' : 'dark'; try { localStorage.setItem('sr_theme', r.dataset.theme); } catch (e) { /* storage blocked */ } if (chart) chart.draw(); if (plot) plot.draw(); if (mini) mini.draw(); };
+document.addEventListener('s7:theme', () => { if (plot) plot.draw(); if (mini) mini.draw(); });
+load().then(() => { if (!WEB && !S.studies.length && !location.hash) location.hash = '#/setup'; return route(); }).catch( (e) => { fail(e); $('app').replaceChildren(el('p', { className: 'pad', textContent: `Could not load the studies: ${e.message}` })); }).then(() => setInterval(poll, WEB ? (OWNER ? 15000 : 300000) : 4000));
