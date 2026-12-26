@@ -34,7 +34,9 @@ s.rule("R1", "Dip and bounce", buy_text="close 1.6 ADR or more below the 10 EMA"
 s.save()
 ```
 
-`Study` handles fills, costs, statistics, the verdict and the export. Read the top of `study_review/backtest.py` for what it fixes in place. `chart_lines` takes `EMA10`, `SMA200` and `BB20,2`. Other indicators there: `sma`, `atr`, `rsi`, `bands`, `crossed_above`. If an idea does not fit (short selling, several positions at once, minute data), say so and test the closest version that does fit, or write the export yourself in the format below.
+If a rule buys only when the whole market is in some state (SPY or QQQ over an average, VIX, breadth, new highs), always say so in `filter_text`, in plain words. The page shows it next to the buy and sell rule; without it the page only guesses from the buy rule. The list of studies counts the rules that have one.
+
+`Study` handles fills, costs, statistics, the verdict and the export. Read the top of `study_review/backtest.py` for what it fixes in place. A rule that trades from price lines can pass `marks={"Support": function}`: the line is drawn when a trade is opened. `chart_lines` takes `EMA10`, `SMA200` and `BB20,2`. Other indicators there: `sma`, `atr`, `rsi`, `bands`, `crossed_above`. If an idea does not fit (short selling, several positions at once, minute data), say so and test the closest version that does fit, or write the export yourself in the format below.
 
 ## Honest testing
 
@@ -50,9 +52,9 @@ s.save()
 
 `review_export.json` holds `{"format": "study-review/1", "study": {...}, "rules": [...]}`.
 
-- study: `id`, `title`, `date`, `idea`, `verdict`, `symbols`, `price_adjust` (`total` or `split`), `costs`, `fills`, `chart_lines`, `adr_days`, `periods` (list of `name`, `start`, `end`, `note`).
-- rule: `id`, `name`, `status` (`judged` or `exploration`), `verdict`, `finding`, `buy_text`, `sell_text`, `stop_text`, `stats`, `levels`, `trades`, and `position` for a rule that scales in and out (`[[date, share held], ...]`).
-- trade: `symbol`, `entry_date`, `entry_price`, `entry_why`, `entry_values`, `stop_price`, `size`, `side` (`long`, `short`, `trim`), `exit_date` (null while open), `exit_price`, `exit_kind` (`signal`, `stop`, `time`, `open`), `exit_why`, `exit_values`, `net_return` (after costs, 0.05 = 5%), `worst_dip`, `best_gain`, `days`, `period`.
+- study: `id`, `title`, `date`, `idea`, `verdict`, `symbols`, `price_adjust` (`total` or `split`), `costs`, `fills`, `chart_lines`, `adr_days`, `periods` (list of `name`, `start`, `end`, `note`), `criteria` (list of `[word, meaning]`: how the verdicts were decided, shown above the list of rules; `Study` needs none, its standard is shown).
+- rule: `id`, `name`, `status` (`judged` or `exploration`), `verdict`, `finding`, `buy_text`, `sell_text`, `stop_text`, `filter_text`, `stats`, `missed` (short list of the bars a judged rule missed), `levels`, `trades`, and `position` for a rule that scales in and out (`[[date, share held], ...]`).
+- trade: `symbol`, `entry_date`, `entry_price`, `entry_why`, `entry_values`, `stop_price`, `size`, `side` (`long`, `short`, `trim`), `exit_date` (null while open), `exit_price`, `exit_kind` (`signal`, `stop`, `time`, `open`), `exit_why`, `exit_values`, `marks` (price lines to draw, `[[name, price], ...]`), `net_return` (after costs, 0.05 = 5%), `worst_dip`, `best_gain`, `days`, `period`.
 
 One rule can have only one trade per stock and buy date.
 

@@ -7,9 +7,23 @@ Bring a trading idea. Your own coding agent tests it, and you see every trade on
 - **Nothing hidden.** Every buy, sell and stop is on the chart, with the rule behind it and that day's numbers. Failed versions are counted and shown.
 - **Free and yours.** Open source, on your own computer, made for US stocks and ETFs. No account with us, no paid tier, no live trading. You only need your own coding agent.
 
-![A losing trade on the chart, a note asking whether a stop would have helped, and the tested answer](docs/screenshot.png)
+![A losing QQQ trade on the chart, a note asking why it was not sold the next day, and the answer with that day's prices](docs/screenshot.png)
 
 See it in use at [six7alpha.com/studies](https://www.six7alpha.com/studies), where you can also send us an idea to test.
+
+## A look around
+
+**Every rule that was tried, side by side.** Pass or fail, with its return, largest drop and trades next to buy and hold.
+
+![The rules of one study in a table, with verdict, yearly return, largest drop, Sharpe and trades](docs/rules.png)
+
+**Growth of $1 against simply holding.** Light or dark.
+
+![A rule's growth of one dollar from 2000 to 2026 against buying and holding QQQ, in the dark theme](docs/growth-dark.png)
+
+**Your studies in one list.** These three come with the download.
+
+![The list of studies with date, verdict, number of rules and trades](docs/studies.png)
 
 ## Start
 

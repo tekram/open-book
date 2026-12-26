@@ -109,6 +109,7 @@ export class Chart {
     const BE = band && d.lines['EMA' + band.ema][0], BA = band && this.adrs(band.days), at = (i, k) => (BE[i] == null || BA[i] == null ? null : BE[i] * (1 + k * BA[i]));
     if (band) for (let i = i0; i <= i1; i++) for (const q of band.levels) { const v = at(i, q.k); if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
     if (this.sel && this.sel.stop_price != null) lo = Math.min(lo, this.sel.stop_price);
+    if (this.sel) for (const [, v] of this.sel.marks || []) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
     if (!(hi > lo)) { hi = lo * 1.01 + 0.01; }
     const log = hi / lo > 2.5, f = log ? Math.log : (v) => v, pd = (f(hi) - f(lo)) * 0.11, L = f(lo) - pd, U = f(hi) + pd, Y = (v) => TOP + ((U - f(v)) / (U - L)) * (B - TOP);
     // periods along the top
@@ -145,9 +146,9 @@ export class Chart {
       if (on && l[i1] != null) ends.push([Y(l[i1]), g.length === 3 ? ['upper band', 'middle band', 'lower band'][m] : name(n)]); }); }); c.setLineDash([]);
     // candles, or a line of closes when they would be thinner than a pixel
     if (k < 2.2) { c.strokeStyle = C('ink'); c.lineWidth = 1.2; c.beginPath(); for (let i = i0; i <= i1; i++) i === i0 ? c.moveTo(X(i), Y(d.close[i])) : c.lineTo(X(i), Y(d.close[i])); c.stroke(); }
-    else { const w = Math.max(1, Math.min(k * 0.68, 14)); c.lineWidth = 1; c.strokeStyle = C('dn');
-      for (let i = i0; i <= i1; i++) { const x = X(i), y1 = Y(Math.max(d.open[i], d.close[i])), h = Math.max(1, Math.abs(Y(d.open[i]) - Y(d.close[i]))); c.beginPath(); c.moveTo(x, Y(d.high[i])); c.lineTo(x, Y(d.low[i])); c.stroke();
-        c.fillStyle = C(d.close[i] >= d.open[i] ? 'up' : 'dn'); c.fillRect(x - w / 2, y1, w, h); if (w > 2) c.strokeRect(x - w / 2, y1, w, h); } }
+    else { const w = Math.max(1, Math.min(k * 0.68, 14)); c.lineWidth = 1; const UP = C('cup'), DN = C('cdn'), UL = C('cul');
+      for (let i = i0; i <= i1; i++) { const x = X(i), y1 = Y(Math.max(d.open[i], d.close[i])), h = Math.max(1, Math.abs(Y(d.open[i]) - Y(d.close[i]))), up = d.close[i] >= d.open[i]; c.strokeStyle = up ? UL : DN; c.beginPath(); c.moveTo(x, Y(d.high[i])); c.lineTo(x, Y(d.low[i])); c.stroke();
+        c.fillStyle = up ? UP : DN; c.fillRect(x - w / 2, y1, w, h); if (w > 2) c.strokeRect(x - w / 2, y1, w, h); } }
     // labels sit on a small sheet-coloured plate, text in ink; a taken spot is skipped unless the label must show
     const used = [], plate = (t, x, y, must, col) => { font(600); const w = c.measureText(t).width + 8; x = Math.min(Math.max(x - w / 2, 2), W - w - 2); let q = null;
       for (const dy of must ? [0, 18, -18, 36, -36, 54, -54] : [0]) { const yy = Math.min(Math.max(y + dy, TOP + 9), B - 9); if (!used.some((u) => x < u[0] + u[2] && u[0] < x + w && Math.abs(u[1] - yy) < 17)) { q = yy; break; } }
@@ -159,6 +160,8 @@ export class Chart {
     if (o.other) for (const t of o.other.trades.filter(vis)) this.mark(t, tri, X, Y, 16, true);
     // open trade first so its labels win their spots
     if (s) { const y1 = Y(s.entry_price), y2 = Y(s.exit_price), lng = s.side === 'long'; c.strokeStyle = C('ink'); c.lineWidth = 2; c.beginPath(); c.moveTo(sx[0], y1); c.lineTo(sx[1], y2); c.stroke(); }
+    // price lines the open trade was taken from (support, resistance), as they stood on the day of the signal
+    if (s) for (const [, v] of s.marks || []) { c.strokeStyle = C('pen'); c.lineWidth = 1.6; c.beginPath(); c.moveTo(X(this.idx(s.entry_date) - 60), Y(v)); c.lineTo(Math.max(sx[1], sx[0] + k), Y(v)); c.stroke(); }
     for (const t of seen) {
       if (t.stop_price != null && (few || t === s)) { const x1 = X(this.idx(t.entry_date)), x2 = X(t.exit_date ? this.idx(t.exit_date) : d.dates.length - 1); c.strokeStyle = C('stop'); c.lineWidth = t === s ? 2 : 1.2; c.setLineDash([4, 3]); c.beginPath(); c.moveTo(x1, Y(t.stop_price)); c.lineTo(Math.max(x2, x1 + k), Y(t.stop_price)); c.stroke(); c.setLineDash([]); }
       this.mark(t, tri, X, Y, 4, false);
@@ -167,6 +170,7 @@ export class Chart {
       if (s.stop_price != null) plate(`Stop ${usd(s.stop_price)}`, sx[0] - 40, Y(s.stop_price), true, 'stop');
       plate(`${w[0]} ${usd(s.entry_price)}`, sx[0], lng ? Y(d.low[e]) + 30 : Y(d.high[e]) - 30, true, lng ? 'buy' : 'sell');
       plate(`${s.exit_date ? w[1] : 'Still open'} ${usd(s.exit_price)}  ${pct(s.net_return)}`, sx[1], lng ? Y(d.high[x]) - 30 : Y(d.low[x]) + 30, true, s.exit_date ? (lng ? 'sell' : 'buy') : null); }
+    if (s) for (const [n, v] of s.marks || []) plate(`${n} ${usd(v)}`, X(this.idx(s.entry_date) - 40), Y(v) - 10, true, 'pen');
     if (few) for (const t of seen) if (t !== s && t.exit_date) { const x = this.idx(t.exit_date), lng = t.side === 'long'; plate(pct(t.net_return), X(x), lng ? Y(d.high[x]) - 25 : Y(d.low[x]) + 25, false); }
     font();
     // the owner's pen: a violet flag over every day or trade with a note

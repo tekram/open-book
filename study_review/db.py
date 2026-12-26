@@ -181,20 +181,24 @@ def scan(root: Optional[Path] = None) -> List[str]:
         for fp in sorted((root / studies_dir().name).glob("*/review_export.json")):
             src = fp.relative_to(root).as_posix()
             sig = signature(fp)
-            if have.get(src) == sig or _BAD_SIG.get(src) == sig:
+            if have.get(src) == sig:
+                IMPORT_ERRORS.pop(src, None)
+                continue
+            if _BAD_SIG.get(src) == sig:
                 continue
             try:
                 doc = json.loads(fp.read_text(encoding="utf-8"))
-                con.execute("SAVEPOINT imp")
+                con.execute("BEGIN IMMEDIATE")          # take the write lock before reading: a write in between would fail the import at once
                 try:
                     done.append(import_doc(con, doc, src, sig))
+                    con.commit()
                 except Exception:
-                    con.execute("ROLLBACK TO imp")
+                    con.rollback()
                     raise
-                finally:
-                    con.execute("RELEASE imp")
                 IMPORT_ERRORS.pop(src, None)
                 _BAD_SIG.pop(src, None)
+            except sqlite3.OperationalError as ex:      # the database is busy, the file is fine: try again at the next scan
+                IMPORT_ERRORS[src] = f"{type(ex).__name__}: {str(ex)[:200]}"
             except Exception as ex:                     # one bad file must not hide the other studies
                 IMPORT_ERRORS[src] = f"{type(ex).__name__}: {str(ex)[:200]}"
                 _BAD_SIG[src] = sig
@@ -303,11 +307,34 @@ def backup() -> Path:
 
 
 # ---------------------------------------------------------------- reads
+INDEXES = {"QQQ", "SPY", "^GSPC", "^NDX", "^IXIC"}
+LONG_AVERAGE = re.compile(r"\b(200|225|250)[- ]day|\b200 EMA|\b10-month average")
+
+
+def market_filter(rule: dict, symbols: List[str]) -> dict:
+    """What the rule asks of the whole market before it buys. Studies say it in filter_text; for older ones, look for a market word in the buy rule.
+    When the study trades an index itself, a long average of that index is the market filter."""
+    said = rule.get("filter_text")
+    if said:
+        return {"text": said, "on": not re.match(r"none\b", said, re.I)}
+    buy, own = rule.get("buy_text") or "", " ".join(symbols)
+    hit = [name for find, name, mine in ((r"\bSPY\b|S&P 500", "S&P 500", r"SPY|GSPC"), (r"\bVIX", "VIX", r"VIX"), (r"(?i)breadth|McClellan|new highs|stocks above", "breadth", None))
+           if re.search(find, buy) and not (mine and re.search(mine, own))]
+    if symbols and set(symbols) <= INDEXES and LONG_AVERAGE.search(buy) and "S&P 500" not in hit:
+        hit.append("long-term average of " + " / ".join(symbols))
+    return {"text": f"part of the buy rule ({', '.join(hit)})", "on": True} if hit else {"text": "none", "on": False}
+
+
 def studies() -> List[dict]:
     with connect() as con:
         rows = con.execute("""SELECT s.*, (SELECT COUNT(*) FROM rules r WHERE r.study_id=s.id) AS rules, (SELECT COUNT(*) FROM trades t WHERE t.study_id=s.id) AS trades
                               FROM studies s ORDER BY s.date DESC, s.id""").fetchall()
-    return [{**json.loads(r["doc"]), "n_rules": r["rules"], "n_trades": r["trades"], "version": r["imported_at"]} for r in rows]
+        docs = {r["id"]: json.loads(r["doc"]) for r in rows}
+        filtered = dict.fromkeys(docs, 0)
+        for r in con.execute("SELECT study_id, doc FROM rules"):
+            if r["study_id"] in docs:
+                filtered[r["study_id"]] += market_filter(json.loads(r["doc"]), docs[r["study_id"]].get("symbols") or [])["on"]
+    return [{**docs[r["id"]], "n_filtered": filtered[r["id"]], "n_rules": r["rules"], "n_trades": r["trades"], "version": r["imported_at"]} for r in rows]
 
 
 def study(sid: str) -> Optional[dict]:
@@ -316,8 +343,9 @@ def study(sid: str) -> Optional[dict]:
         if not s:
             return None
         rules = con.execute("SELECT id, doc, n, avg, win, worst, position IS NOT NULL AS pos FROM rules WHERE study_id=? ORDER BY ord", (sid,)).fetchall()
-    return {**json.loads(s["doc"]), "version": s["imported_at"],
-            "rules": [{**json.loads(r["doc"]), "n": r["n"], "avg": r["avg"], "win": r["win"], "worst": r["worst"], "has_position": bool(r["pos"])} for r in rules]}
+    doc = json.loads(s["doc"])
+    return {**doc, "version": s["imported_at"],
+            "rules": [{**json.loads(r["doc"]), "market": market_filter(json.loads(r["doc"]), doc.get("symbols") or []), "n": r["n"], "avg": r["avg"], "win": r["win"], "worst": r["worst"], "has_position": bool(r["pos"])} for r in rules]}
 
 
 def rule(sid: str, rid: str) -> Optional[dict]:

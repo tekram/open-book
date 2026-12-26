@@ -125,7 +125,7 @@ class Study:
                     if not same:
                         raise ValueError(f"{name}: the {k} rule uses future prices. On {b.index[t]:%Y-%m-%d} ({sym}) it says {was} with later days known and {now} without them")
 
-    def _one(self, b, buy, sell, stop, max_days, fill, values):
+    def _one(self, b, buy, sell, stop, max_days, fill, values, marks=None):
         """Trades of one rule in one stock, and the day-by-day return of holding it."""
         o, h, l, c = (b[k].to_numpy() for k in ("open", "high", "low", "close"))
         n, first = len(b), int(b.index.searchsorted(pd.Timestamp(self.start)))
@@ -133,6 +133,7 @@ class Study:
         stops = stop(b).to_numpy() if stop else None
         vals = {k: (v(b) if callable(v) else v).to_numpy() for k, v in (values or {}).items()}
         at = lambda i: {k: _r(v[i], 3) for k, v in vals.items()}  # noqa: E731
+        drawn = {k: f(b).to_numpy(float) for k, f in (marks or {}).items()}
         day, held, trades, i = np.zeros(n), np.zeros(n), [], first
         while i < n:
             if not B[i] or (fill == "open" and i + 1 >= n):
@@ -175,6 +176,8 @@ class Study:
                                exit_date=f"{b.index[x]:%Y-%m-%d}" if done else None, exit_price=_r(out), exit_kind=how, exit_why=why, exit_values=at(max(e, x - 1) if how == "signal" and fill == "open" else x),
                                net_return=_r(out / px - 1 - (self.cost if done else self.cost / 2), 5), worst_dip=_r(lo / px - 1), best_gain=_r(hi / px - 1), days=int(x - e),
                                period="judged" if b.index[e] >= pd.Timestamp(self.judge) else "build"))
+            if drawn:
+                trades[-1]["marks"] = [[k, _r(v[i])] for k, v in drawn.items() if np.isfinite(v[i])]
             i = max(x, i + 1) if how != "stop" else x + (0 if x > i else 1)
             if done and fill == "open" and how != "stop":
                 i = x                                   # the sale was at x's open: a signal at x's close can buy again
@@ -183,9 +186,11 @@ class Study:
         return trades, day, held
 
     def rule(self, id: str, name: str, *, buy_text: str, sell_text: str, buy: Callable, sell: Optional[Callable] = None, stop: Optional[Callable] = None,
-             stop_text: str = "none", max_days: Optional[int] = None, fill: str = "open", values: Optional[dict] = None, levels: Optional[dict] = None, explore: bool = False) -> dict:
+             stop_text: str = "none", filter_text: str = "none", max_days: Optional[int] = None, fill: str = "open", values: Optional[dict] = None, levels: Optional[dict] = None, marks: Optional[dict] = None, explore: bool = False) -> dict:
         """buy / sell: function of the price table -> True on signal days. stop: function -> stop price on each day (read on the signal day).
         values: {"label": function} numbers to show with each trade. levels: {"buy": [[10, -1.6]], "sell": [[10, 0]]} draws an ADR band around that EMA.
+        marks: {"Support": function -> price} lines drawn on the chart when a trade is open, read on the signal day.
+        filter_text: what the whole market must do before the rule buys ("QQQ above its rising 21 EMA"). It only describes: the condition itself belongs in buy.
         explore=True: shown on the page but never judged (rules you only looked at)."""
         if fill not in ("open", "close"):
             raise ValueError("fill is 'open' or 'close'")
@@ -195,10 +200,10 @@ class Study:
             raise ValueError("describe the stop in stop_text")
         if any(r["id"] == id for r in self.rules):
             raise ValueError(f"rule id {id!r} is used twice")
-        self._no_peeking(name, {k: f for k, f in (("buy", buy), ("sell", sell), ("stop", stop)) if f})
+        self._no_peeking(name, {k: f for k, f in (("buy", buy), ("sell", sell), ("stop", stop)) if f} | {f"line {k!r}": f for k, f in (marks or {}).items()})
         trades, days, holds, base, clock = [], [], [], [], []
         for s, b in self.bars.items():
-            t, d, h = self._one(b, buy, sell, stop, max_days, fill, values)
+            t, d, h = self._one(b, buy, sell, stop, max_days, fill, values, marks)
             for x in t:
                 x.update(symbol=s, entry_why=buy_text, exit_why=x["exit_why"] or sell_text)
             trades += t
@@ -209,7 +214,7 @@ class Study:
         K = K - K.mean(axis=0)
         got, hold = D.mean(axis=1), R.mean(axis=1)
         T = [t["net_return"] for t in trades if t["period"] == "judged"]
-        r = dict(id=id, name=name, round=1, status="exploration" if explore else "judged", verdict=None, buy_text=buy_text, sell_text=sell_text, stop_text=stop_text, position=None, trades=sorted(trades, key=lambda t: (t["entry_date"], t["symbol"])))
+        r = dict(id=id, name=name, round=1, status="exploration" if explore else "judged", verdict=None, buy_text=buy_text, sell_text=sell_text, stop_text=stop_text, filter_text=filter_text, position=None, trades=sorted(trades, key=lambda t: (t["entry_date"], t["symbol"])))
         if levels:
             r["levels"] = {"buy": levels.get("buy", []), "sell": levels.get("sell", [])}
         if fill == "close":

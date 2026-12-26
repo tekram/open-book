@@ -108,6 +108,20 @@ def bars(study: dict, symbol: str) -> dict:
     return out
 
 
+TRADE = ("entry_date", "exit_date", "entry_price", "exit_price", "net_return", "size", "side")
+
+
+def all_trades(study_id: str, symbol: str) -> dict:
+    """The trades of every rule on one stock, as short lists: the page works out the numbers in the list of rules from them."""
+    with db.connect() as con:
+        out = {r["id"]: {"position": json.loads(r["position"]) if r["position"] else None, "trades": []}
+               for r in con.execute("SELECT id, position FROM rules WHERE study_id=? ORDER BY ord", (study_id,))}
+        for t in con.execute("SELECT rule_id, doc FROM trades WHERE study_id=? AND symbol=? ORDER BY entry_date", (study_id, symbol)):
+            d = json.loads(t["doc"])
+            out[t["rule_id"]]["trades"].append([d.get(k) for k in TRADE])
+    return {"fields": TRADE, "rules": out}
+
+
 # ---------------------------------------------------------------- routes
 def _local(headers: Mapping[str, str], post: bool) -> bool:
     """Only this laptop's own pages: another website open in the browser must not read or write notes."""
@@ -153,6 +167,8 @@ def _get(route: str, q: dict) -> Response:
         if not s:
             return _json({"error": "no such study"}, 404)
         return _json(s if route.endswith("study") else bars(s, q["symbol"]))
+    if route == "/api/studies/trades":
+        return _json(all_trades(q["id"], q["symbol"]))
     if route == "/api/studies/rule":
         r = db.rule(q["id"], q["rule"])
         return _json(r) if r else _json({"error": "no such rule"}, 404)

@@ -120,6 +120,16 @@ def test_backtest_fills_next_open_and_stops_on_gaps(home, monkeypatch):
     assert (t["stop_price"], t["exit_price"], t["exit_kind"]) == (8, 6, "stop")
 
 
+def test_price_lines_are_read_on_the_signal_day_and_cannot_peek(home, monkeypatch):
+    df = frame([10, 9, 11, 12, 12], open_=[10, 10, 9.5, 11, 13])
+    rule = dict(buy_text="b", sell_text="s", buy=lambda b: b.close == 9, sell=lambda b: b.close == 12)
+    t = study(monkeypatch, df).rule("R1", "r", **rule, marks={"Yesterday": lambda b: b.close.shift(), "Never": lambda b: b.close * float("nan")})["trades"][0]
+    assert t["marks"] == [["Yesterday", 10.0]]
+    c = 100 * np.cumprod(1 + np.random.default_rng(5).normal(0, .01, 300))
+    with pytest.raises(ValueError, match="uses future prices"):
+        study(monkeypatch, frame(c)).rule("R1", "r", **rule | {"max_days": 3}, marks={"Tomorrow": lambda b: b.close.shift(-1)})
+
+
 def test_backtest_growth_equals_trades(home, monkeypatch):
     rng = np.random.default_rng(1)
     c = 100 * np.cumprod(1 + rng.normal(0, .01, 900))
@@ -218,3 +228,11 @@ def test_standard_can_only_be_changed_in_the_open_copy(home, monkeypatch):
     standard.path().write_text("{", encoding="utf-8")
     with pytest.raises(ValueError):
         standard.load()                                                         # broken file: stop, do not fall back quietly
+
+
+def test_rule_records_its_market_filter(home, monkeypatch):
+    """The page names the market filter of every rule; a rule without one says so."""
+    df = frame([10, 9, 11, 12, 12])
+    s, k = study(monkeypatch, df), dict(buy_text="b", sell_text="s", buy=lambda b: b.close == 9, sell=lambda b: b.close == 12)
+    assert s.rule("R1", "plain", **k)["filter_text"] == "none"
+    assert s.rule("R2", "filtered", filter_text="SPY above its 50-day average", **k)["filter_text"] == "SPY above its 50-day average"
