@@ -91,7 +91,7 @@ function badges() {
   const e = Object.entries(S.errors); $('alert').hidden = !e.length; $('alert').textContent = e.map(([f, m]) => `Could not load ${f}: ${m}. The last good version is shown.`).join(' ');
 }
 function repaint() { badges(); painters.forEach((p) => p()); if (S.study && chart) { overlay(); table(); } }
-const cls = (v) => { ROOT.classList.toggle('fit', v); };
+const cls = (v, list) => { ROOT.classList.toggle('fit', v); ROOT.classList.toggle('atlist', !!list && WEB && !OWNER); };      // atlist: visitors see the page title instead of the bar
 function fail(e) { S.off = e instanceof TypeError; badges(); if (!S.off) { $('alert').hidden = false; $('alert').textContent = e.message; } }
 function dialog(title, ...kids) { $('dlgt').textContent = title; $('dlgb').replaceChildren(...kids); if (!$('dlg').open) $('dlg').showModal(); }
 
@@ -111,22 +111,21 @@ const badge = (v) => (v ? el('span', { className: 'badge ' + (/FAIL/.test(v) ? '
 // ------------------------------------------------------------------ studies list
 const homeSort = ['date', -1]; let homeText = '';
 function home() {
-  cls(false); $('crumbs').replaceChildren(); painters = []; document.title = WEB ? 'Open Book | Six7 Alpha' : 'Open Book';
+  cls(false, true); $('crumbs').replaceChildren(); painters = []; document.title = WEB ? 'Open Book | Six7 Alpha' : 'Open Book';
   const box = el('div'), inbox = el('div'), found = el('span', { className: 'mute', role: 'status' }), inp = el('input', { type: 'search', placeholder: 'Find a study', 'aria-label': 'Find a study by name, idea or verdict', value: homeText });
   const sum = (k) => S.studies.reduce((a, s) => a + (s[k] || 0), 0).toLocaleString('en-US');
   const draw = () => { const n = Object.fromEntries(S.studies.map((s) => [s.id, counts(s.id)])), w = homeText.toLowerCase().split(/\s+/).filter(Boolean), hit = S.studies.filter((s) => { const t = `${s.title} ${s.idea || ''} ${s.verdict || ''}`.toLowerCase(); return w.every((x) => t.includes(x)); });
     found.textContent = w.length ? `${hit.length} of ${S.studies.length} studies` : `${S.studies.length} studies, ${sum('n_rules')} rules, ${sum('n_trades')} trades`;
     box.replaceChildren(!hit.length && w.length ? el('p', { className: 'pad mute', textContent: 'No study matches. Try fewer words.' }) : S.studies.length ? el('div', { className: 'sheet studies' }, sortable([
-      ['title', 'Study', (s) => s.title, (s) => el('div', {}, el('a', { href: link(s.id), textContent: s.title, style: 'font-weight:600' }), el('div', { className: 'idea', textContent: s.idea || '' })), 0, 1],
+      ['title', 'Study', (s) => s.title, (s) => el('div', {}, el('a', { href: link(s.id), textContent: s.title, style: 'font-weight:600' }), ...(OWNER && n[s.id].un ? [el('span', { className: 'pen flag', textContent: n[s.id].un === 1 ? '1 new answer' : `${n[s.id].un} new answers` })] : []), ...(OWNER && n[s.id].wait ? [el('span', { className: 'mute flag', textContent: `${n[s.id].wait} waiting` })] : []), el('div', { className: 'idea', textContent: s.idea || '' })), 0, 1],
       ['date', 'Date', (s) => s.date, (s) => day(s.date)], ['verdict', 'Verdict', (s) => s.verdict, (s) => s.verdict || '', 0, 1],
       ['n_rules', 'Rules', (s) => s.n_rules, (s) => String(s.n_rules), 1],
       ...(S.studies.some((s) => s.n_filtered != null) ? [['filter', 'Market filter', (s) => s.n_filtered || 0, (s) => el('span', { className: 'mfilter' + (s.n_filtered ? ' on' : ''), title: 'Rules that buy only when the whole market is in some state, such as SPY above an average', textContent: !s.n_filtered ? 'none' : s.n_filtered === s.n_rules ? (s.n_rules === 1 ? 'yes' : `all ${s.n_rules}`) : `${s.n_filtered} of ${s.n_rules}` }), 0]] : []), ['n_trades', 'Trades', (s) => s.n_trades, (s) => s.n_trades.toLocaleString('en-US'), 1],
-      ...(OWNER ? [['un', 'Answers', (s) => n[s.id].un, (s) => (n[s.id].un ? el('span', { className: 'pen', textContent: n[s.id].un }) : '0'), 1], ['wait', 'Waiting', (s) => n[s.id].wait, (s) => String(n[s.id].wait), 1]] : []),
     ], hit, homeSort, (s) => go(link(s.id)), draw)) : el('p', { textContent: 'No studies yet. Add an idea, or build the example on the Set up page.' }));
     if (OWNER) inbox.replaceChildren(...threadList()); else if (S.notes.length) inbox.replaceChildren(el('h2', { textContent: 'Discussions' }), el('p', { className: 'mute', textContent: 'What we asked about single trades, and what the test said.' }), ...talk()); };
   inp.oninput = () => { homeText = inp.value; draw(); };
   draw(); painters.push(draw);
-  $('app').replaceChildren(el('div', { className: OWNER || S.notes.length ? 'home' : 'home one' }, el('div', {}, el('h1', { textContent: WEB ? 'Open Book' : 'Studies' }), el('p', { className: 'lead', textContent: !WEB ? 'Open a study to step through each buy, sell and stop on the chart, with the reason for it.' : 'Bring a trading idea. We test it in the open, pass or fail, and show every trade. Open a study to step through each buy, sell and stop, with the reason for it.' }), el('p', {}, el('a', { href: '#/standard', textContent: 'What a rule must do to pass' }), ': it has to beat holding SPY, not just make money.'), S.studies.length ? el('div', { className: 'finder' }, inp, found) : null, box), OWNER ? el('div', {}, el('h1', { textContent: 'Your notes' }), inbox) : S.notes.length ? el('div', {}, inbox) : null));
+  $('app').replaceChildren(el('div', { className: OWNER || S.notes.length ? 'home' : 'home one' }, el('div', {}, el('div', { className: 'title' }, el('h1', { textContent: WEB ? 'Open Book' : 'Studies' }), WEB && !OWNER ? el('button', { type: 'button', className: 'go', textContent: 'Add an idea', onclick: () => go('#/new-idea') }) : null), el('p', { className: 'lead', textContent: !WEB ? 'Open a study to step through each buy, sell and stop on the chart, with the reason for it.' : 'Bring a trading idea. We test it in the open, pass or fail, and show every trade. Open a study to step through each buy, sell and stop, with the reason for it.' }), el('p', {}, el('a', { href: '#/standard', textContent: 'What a rule must do to pass' }), ': it has to beat holding SPY, not just make money.'), S.studies.length ? el('div', { className: 'finder' }, inp, found) : null, box), OWNER ? el('div', {}, el('h1', { textContent: 'Your notes' }), inbox) : S.notes.length ? el('div', {}, inbox) : null));
 }
 
 // ------------------------------------------------------------------ one study
@@ -140,7 +139,7 @@ async function openStudy(sid, rid, sym, kind, date) {
   const meta = study.rules.find((r) => r.id === rid) || (rid ? null : study.rules[0]);
   if (rid && !meta) { S.study = null; notice(`The rule "${rid}" is not in this version of the study.`, link(sid)); return; }
   const newRule = fresh || !S.rule || S.rule.id !== meta.id, rule = newRule ? await api('rule?' + q({ id: sid, rule: meta.id })) : S.rule;
-  if (!study.symbols.includes(sym)) sym = (S.study && S.study.id === sid && S.sym) || study.symbols[0];
+  if (!study.symbols.includes(sym)) sym = (S.study && S.study.id === sid && S.sym) || (rule.trades.length ? rule.trades.reduce((a, t) => (t.entry_date > a.entry_date ? t : a)).symbol : study.symbols[0]);      // open on the stock traded last
   const newBars = fresh || S.sym !== sym || !chart, bars = newBars ? await api('bars?' + q({ id: sid, symbol: sym })) : null; if (me !== token) return;
   if (fresh) { S.other = null; S.span = ''; F.year = F.result = F.note = ''; F.all = false; F.sort = ['entry_date', 1]; }
   Object.assign(S, { study, rule, sym }); document.title = `${meta.name}: ${study.title}${WEB ? ' | Six7 Alpha' : ''}`; S.bars = newBars ? bars : S.bars; if (kind) S.view = 'price';
@@ -149,7 +148,7 @@ async function openStudy(sid, rid, sym, kind, date) {
   if (fresh || newRule) S.show = pickLines(meta);
   S.date = kind === 'day' ? date : null; S.trade = kind === 'trade' ? rule.trades.find((t) => t.symbol === sym && t.entry_date === date) || null : null;
   const gone = kind === 'trade' && !S.trade;
-  crumbs(); stats(); tools(); overlay(); if (S.trade) chart.focus(S.trade); else if (S.date || gone) chart.focusDay(date, true); else { chart.sel = chart.selDay = null; chart.draw(); }
+  crumbs(); stats(); tools(); overlay(); if (S.trade) chart.focus(S.trade); else if (S.date || gone) chart.focusDay(date, true); else { chart.sel = chart.selDay = null; if (newBars || newRule) chart.reach(symTrades()); chart.draw(); }
   if (gone) S.date = null; side(gone ? date : null); table(); view(); badges();
   const row = document.querySelector('#tbl tr.sel'); if (row) row.scrollIntoView({ block: 'nearest' });
 }

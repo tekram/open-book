@@ -19,6 +19,16 @@ export function steps(rule, symbol) {
   return [...ev].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([d, x]) => [d, (w = Math.round((w + x) * 1000) / 1000)]);
 }
 
+/** The periods along the top of a plot. Periods that share days get one label with all their names, so texts never lie on top of each other. */
+export function strip(c, list, clip, h, y, C) {
+  const groups = [];
+  for (const s of [...list].sort((a, b) => a.x1 - b.x1)) { const g = groups[groups.length - 1]; if (g && s.x1 < g.x2 - 3) { g.x2 = Math.max(g.x2, s.x2); g.all.push(s.p); } else groups.push({ x1: s.x1, x2: s.x2, all: [s.p] }); }
+  for (const g of groups) {
+    c.fillStyle = C('hover'); c.fillRect(g.x1 + 1, 0, g.x2 - g.x1 - 2, h); c.fillStyle = C('mute');
+    c.save(); c.beginPath(); c.rect(g.x1, 0, g.x2 - g.x1, clip); c.clip(); c.fillText(g.all.length > 1 ? g.all.map((p) => p.name).join('; ') : `${g.all[0].name}: ${g.all[0].note || ''}`, Math.max(g.x1, 0) + 6, y); c.restore();
+  }
+}
+
 export class Chart {
   constructor(box, { onDay, onTrade }) {
     this.box = box; this.cv = document.createElement('canvas'); this.tip = document.createElement('div');
@@ -55,6 +65,12 @@ export class Chart {
     const a = this.d.dates; let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < date) lo = m + 1; else hi = m; } return lo;
   }
   focus(t) { this.sel = t; this.selDay = null; const a = this.idx(t.entry_date), b = t.exit_date ? this.idx(t.exit_date) : this.d.dates.length - 1, p = Math.max(25, (b - a) * 0.5); this.glide(a - p, b + p); }
+  /** If no trade is in view, move to the newest one, so the chart never opens on an empty stretch. */
+  reach(trades) {
+    const at = trades.map((t) => [this.idx(t.entry_date), t.exit_date ? this.idx(t.exit_date) : this.d.dates.length - 1]);
+    if (!at.length || at.some(([a, b]) => b >= this.view[0] && a <= this.view[1])) return;
+    const [a, b] = at.reduce((x, y) => (y[0] > x[0] ? y : x)), p = Math.max(60, (b - a) * 0.5); this.view = [Math.max(0, a - p), Math.min(this.d.dates.length, b + p)];
+  }
   focusDay(d, move) { this.sel = null; this.selDay = d; const i = this.idx(d); if (move && (i < this.view[0] || i > this.view[1])) this.glide(i - 60, i + 60); else this.draw(); }
   years(a, b) { this.glide(this.idx(a), this.idx(b)); }
   px() { return this.W / (this.view[1] - this.view[0]); }
@@ -114,11 +130,12 @@ export class Chart {
     const log = hi / lo > 2.5, f = log ? Math.log : (v) => v, pd = (f(hi) - f(lo)) * 0.11, L = f(lo) - pd, U = f(hi) + pd, Y = (v) => TOP + ((U - f(v)) / (U - L)) * (B - TOP);
     // periods along the top
     c.save(); c.beginPath(); c.rect(0, 0, W, H); c.clip();
+    const inView = [];
     for (const p of o.periods) {
-      const x1 = X(this.idx(p.start)) - k / 2, x2 = X(Math.min(this.idx(p.end), d.dates.length - 1)) + k / 2; if (x2 < 0 || x1 > W) continue;
-      c.fillStyle = C('hover'); c.fillRect(x1 + 1, 0, x2 - x1 - 2, TOP - 4); c.fillStyle = C('mute');
-      const txt = `${p.name}: ${p.note || ''}`, s0 = Math.max(x1, 0) + 6; c.save(); c.beginPath(); c.rect(x1, 0, x2 - x1, TOP); c.clip(); c.fillText(txt, s0, 8); c.restore();
+      const x1 = X(this.idx(p.start)) - k / 2, x2 = X(Math.min(this.idx(p.end), d.dates.length - 1)) + k / 2; if (x2 < 0 || x1 > W || x2 <= x1) continue;
+      inView.push({ p, x1, x2 });
     }
+    strip(c, inView, TOP, TOP - 4, 8, C);
     c.restore();
     // grid + axis
     c.strokeStyle = C('grid'); c.lineWidth = 1; c.fillStyle = C('mute'); c.textAlign = 'left';
@@ -188,7 +205,7 @@ export class Chart {
     // line names in the margin beside the plot, nudged apart, tied to their line by a short stroke
     let py = -99; const names = ends.sort((p, q) => p[0] - q[0]).map(([y, t, col]) => { py = Math.max(Math.min(Math.max(y, TOP + 6), B - 4), py + 14); return [y, py, t, col]; }); const spill = names.length ? py - (B - 4) : 0; if (spill > 0) for (let q = names.length - 1, m = B - 4; q >= 0; q--, m = Math.min(m - 14, 1e9)) names[q][1] = Math.min(names[q][1], m);
     for (const [y, q, t, col] of names) { if (NM) { c.strokeStyle = C(col || 'ind1'); c.lineWidth = 1; if (y > TOP - 4 && y < B + 4) { c.beginPath(); c.moveTo(W, y); c.lineTo(W + 8, q); c.stroke(); } c.fillStyle = C(col ? 'ink' : 'mute'); c.fillText(t, W + 11, q); } else if (col) { c.textAlign = 'right'; c.lineWidth = 3; c.strokeStyle = C('sheet'); c.strokeText(t, W - 4, q - 7); c.fillStyle = C('ink'); c.fillText(t, W - 4, q - 7); c.textAlign = 'left'; } }
-    if (log) { c.fillStyle = C('mute'); c.fillText('log scale', AXX + 4, TOP + 2); }
+    if (log) { c.fillStyle = C('mute'); c.fillText('log scale', AXX + 6, 8); }
   }
   mark(t, tri, X, Y, off, hollow) {
     const d = this.d, lng = t.side === 'long', e = this.idx(t.entry_date), z = this.px() < 2.2 ? 4 : 6; if (e >= d.dates.length) return;

@@ -1,5 +1,5 @@
 // Growth of $1 (rule against buy and hold) and one bar per trade. Plain canvas, same colours as the price chart.
-import { steps, pct, day, words } from './chart.js';
+import { steps, pct, day, words, strip } from './chart.js';
 
 const css = (box) => { const s = getComputedStyle(box); return (k) => s.getPropertyValue('--' + k).trim(); };
 const money = (v) => '$' + (v >= 100 ? Math.round(v).toLocaleString('en-US') : v >= 10 ? String(+v.toFixed(1)) : v.toFixed(2));
@@ -57,7 +57,7 @@ export class Growth extends Plot {
     let lo = 1, hi = 1; for (const [k] of series) for (const v of val(k)) { if (v > 0 && v < lo) lo = v; if (v > hi) hi = v; }
     lo *= 0.95; hi *= 1.05; const X = (i) => L + (i / Math.max(1, n - 1)) * w, Y = (v) => T + ((Math.log(hi) - Math.log(Math.max(v, lo))) / (Math.log(hi) - Math.log(lo))) * (B - T);
     if (!mini) {
-      for (const p of o.periods || []) { let a = g.dates.findIndex((d) => d >= p.start), b = g.dates.length - 1; while (b > 0 && g.dates[b] > p.end) b--; if (a < 0) continue; c.fillStyle = C('hover'); c.fillRect(X(a) + 1, 0, X(b) - X(a) - 2, T - 6); c.save(); c.beginPath(); c.rect(X(a), 0, X(b) - X(a), T); c.clip(); c.fillStyle = C('mute'); c.fillText(`${p.name}: ${p.note || ''}`, X(a) + 6, 9); c.restore(); }
+      const seen = []; for (const p of o.periods || []) { const a = g.dates.findIndex((d) => d >= p.start); let b = g.dates.length - 1; while (b > 0 && g.dates[b] > p.end) b--; if (a >= 0 && b > a) seen.push({ p, x1: X(a), x2: X(b) }); } strip(c, seen, T, T - 6, 9, C);
       c.lineWidth = 1; for (let e = -4; e < 7; e++) for (const m of hi / lo > 30 ? [1, 3] : [1, 1.5, 2, 3, 5, 7]) { const v = m * 10 ** e; if (v < lo || v > hi) continue; const y = Math.round(Y(v)) + 0.5; c.strokeStyle = C(v === 1 ? 'line' : 'grid'); c.beginPath(); c.moveTo(L, y); c.lineTo(E, y); c.stroke(); c.fillStyle = C('mute'); c.textAlign = 'right'; c.fillText(money(v), L - 7, y); c.textAlign = 'left'; }
       let last = -99; for (let i = 1; i < n; i++) if (g.dates[i].slice(0, 4) !== g.dates[i - 1].slice(0, 4) && X(i) - last > 44 && X(i) < E - 26) { last = X(i); c.fillStyle = C('mute'); c.fillText(g.dates[i].slice(0, 4), last, H - 9); c.fillRect(last, B, 1, 4); }
     }
