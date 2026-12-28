@@ -298,3 +298,20 @@ def test_paper_command_runs_the_script_again(home, monkeypatch, capsys):
     main(["paper"])
     out = capsys.readouterr().out
     assert "good: updated" in out and "bad: FAILED ValueError: no prices" in out
+
+
+def test_score_compares_a_rule_with_spy_over_the_same_days():
+    import pandas as pd
+    from study_review import score
+    days = pd.bdate_range("2020-01-01", periods=300)
+    spy, abc = (pd.Series([100 * g ** i for i in range(300)], days) for g in (1.0005, 1.001))
+    d = [f"{x:%Y-%m-%d}" for x in days]
+    study = {"id": "s", "symbols": ["ABC", "XYZ"], "costs": "0.1% a round trip", "periods": [{"name": "all", "start": d[0], "end": d[-1]}]}
+    t = {"symbol": "ABC", "side": "long", "size": 1.0, "entry_date": d[0], "entry_price": float(abc.iloc[0]), "exit_date": d[-1], "exit_price": float(abc.iloc[-1]), "net_return": float(abc.iloc[-1] / abc.iloc[0] - 1 - 0.001)}
+    r = score.one(study, {"id": "R1", "status": "judged", "verdict": "FAIL"}, [t], None, lambda s: abc if s == "ABC" else None, spy)
+    assert r["spy"] < r["cagr"] < r["hold"] and r["hold"] - r["cagr"] < 0.003 and r["trades"] == 1      # one full-time trade makes what holding makes, minus costs
+    own = score.one(study, {"id": "R1", "status": "judged", "verdict": "PASS", "stats": {"cagr": 0.2, "spy_cagr": 0.1, "n": 7}}, [t], None, lambda s: None, spy)
+    assert (own["cagr"], own["spy"], own["trades"], own["source"]) == (0.2, 0.1, 7, "study")            # a published result wins
+    none = score.one(study, {"id": "R2", "status": "exploration", "verdict": "RUNNING"}, [], None, lambda s: abc, spy)
+    assert none["cagr"] is None and none["verdict"] is None
+    assert score.totals([r, own, none]) == {"n": 3, "compared": 2, "beat_spy": 2, "beat_both": 0, "judged": 2, "passed": 1}

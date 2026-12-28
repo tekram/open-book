@@ -21,9 +21,46 @@ See it in use at [six7alpha.com/studies](https://www.six7alpha.com/studies), whe
 
 ![A rule's growth of one dollar from 2000 to 2026 against buying and holding QQQ, in the dark theme](docs/growth-dark.png)
 
-**Your studies in one list.** These three come with the download.
+**Every rule against simply holding SPY.** The first page lists them all. Three of our studies come with the download.
 
-![The list of studies with date, verdict, number of rules and trades](docs/studies.png)
+![All rules in one table with their yearly return next to SPY, verdict, largest drop and trades](docs/studies.png)
+
+## How it works
+
+1. You write an idea in plain words.
+2. Your coding agent turns it into a small Python study and runs it on years of prices. The later years are kept apart for one final test.
+3. The page shows every trade on the chart and every version that was tried, next to holding SPY over the same days.
+4. You leave notes on trades. The agent answers there or tests the change.
+5. A rule worth watching can go on as a paper test, on days nobody has seen.
+
+## What our own tests found
+
+We tested 459 rules in 20 studies. **82 made more a year than holding SPY, and 0 of the 159 that took the full test passed it.** 457 rules could be compared with SPY. Many of the 82 were chosen on the same years they are measured on, or use borrowed money, so making more is not the same as passing.
+
+| Study | Rules | Made more than SPY | Took the full test | Passed |
+|---|---:|---:|---:|---:|
+| [Extreme drops below the 10 and 20 EMA in the most traded stocks](https://www.six7alpha.com/studies#/extreme_stretch) | 7 | 0 | 4 | 0 |
+| [Own once-or-twice-a-year extremes below the 5, 10 and 20 EMA in the 30 most traded stocks](https://www.six7alpha.com/studies#/extreme_touch_liquid) | 7 | 0 | 4 | 0 |
+| [Weekly base breakout after a run-up](https://www.six7alpha.com/studies#/weekly_base_breakout) | 3 | 0 | 3 | 0 |
+| [EMA rides with and without a market filter](https://www.six7alpha.com/studies#/ema_ride_filters) | 27 | 0 | 3 | 0 |
+| [First stocks to a new high after a market correction](https://www.six7alpha.com/studies#/first_to_new_high) | 2 | 0 | 2 | 0 |
+| [Where should a VIX dip-buying account keep its idle cash?](https://www.six7alpha.com/studies#/idle_cash_ladder) | 4 | 0 | 4 | 0 |
+| [Oliver Kell step by step: leaders, hourly buys, tight stops](https://www.six7alpha.com/studies#/kell_faithful) | 4 | 0 | 3 | 0 |
+| [Martin Luk's pullback system, written down as rules](https://www.six7alpha.com/studies#/luk_pullback) | 8 | 0 | 5 | 0 |
+| [Follow-through day and power trend on the indexes](https://www.six7alpha.com/studies#/market_state_filters) | 2 | 0 | 2 | 0 |
+| [Power trend, only stocks from a hot sector](https://www.six7alpha.com/studies#/power_trend_hot_sector) | 9 | 0 | 6 | 0 |
+| [QQQ strategies published on the web, tested again](https://www.six7alpha.com/studies#/qqq_web_strategies) | 14 | 6 | 14 | 0 |
+| [Do hot themes stay hot?](https://www.six7alpha.com/studies#/theme_persistence) | 2 | 0 | 2 | 0 |
+| [Dip buy sold at the 10 EMA: close or first touch?](https://www.six7alpha.com/studies#/ema10_sale_etfs) | 2 | 0 | 0 | 0 |
+| [QQQ trend following with the 5, 10 and 20 EMA](https://www.six7alpha.com/studies#/qqq_ema_trend) | 16 | 0 | 16 | 0 |
+| [Nasdaq-100: buy more when fear is high](https://www.six7alpha.com/studies#/qqq_fear_core) | 5 | 5 | 4 | 0 |
+| [QQQ support and resistance: buy the pullback, sell the ceiling](https://www.six7alpha.com/studies#/qqq_levels) | 15 | 0 | 15 | 0 |
+| [QQQ stretch from its 5 / 10 / 20 EMA](https://www.six7alpha.com/studies#/qqq_ema_stretch) | 273 | 70 | 15 | 0 |
+| [Flat Bollinger squeeze on TSLA, NVDA, AMD](https://www.six7alpha.com/studies#/tsla_flat_squeeze) | 51 | 1 | 51 | 0 |
+| [Oliver Kell style: Wedge Pop, EMA Crossback, Base n Break](https://www.six7alpha.com/studies#/kell_backtest) | 5 | 0 | 3 | 0 |
+| [VIX support and resistance reversals](https://www.six7alpha.com/studies#/vix_sr_reversal) | 3 | 0 | 3 | 0 |
+
+Every rule and trade: [six7alpha.com/studies](https://www.six7alpha.com/studies). Three of these studies are in this repository.
 
 ## Start
 

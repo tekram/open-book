@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from . import agent, config, db, paper, prices, standard
+from . import agent, config, db, paper, prices, score, standard
 
 try:                                    # the parts that belong to six7alpha.com; not in the public repo
     from . import legacy, sync
@@ -171,6 +171,8 @@ def _get(route: str, q: dict) -> Response:
     if route == "/api/studies/list":
         refresh()
         return _json({**state(), "studies": db.studies(), "notes": db.notes()})
+    if route == "/api/studies/scores":
+        return _json(score.rows())
     if route == "/api/studies/paper":
         return _json(paper.tests())
     if route == "/api/studies/setup":

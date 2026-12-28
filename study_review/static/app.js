@@ -1,7 +1,7 @@
 // Study review page: studies list, one study (chart, trades, notes), notes inbox. All text goes in as textContent.
 import { Chart, steps, usd, pct, day, words, name } from './chart.js';
 import { Growth, Trades, growth, summary, totals } from './plots.js';
-import { ideasPage, paperPage, setupPage, standardPage } from './pages.js';
+import { ideasPage, paperPage, scoreHead, scoreTable, setupPage, standardPage } from './pages.js';
 
 const $ = (id) => document.getElementById(id);
 const ROOT = document.querySelector('.sr'), WEB = ROOT.dataset.web === '1', OWNER = ROOT.dataset.owner !== '0', USER = OWNER || ROOT.dataset.user === '1', REPO = ROOT.dataset.repo || '';   // the website shows notes to the owner only
@@ -109,7 +109,7 @@ function sortable(cols, rows, sort, onRow, redraw, isSel) {
 const badge = (v) => (v ? el('span', { className: 'badge ' + (/FAIL/.test(v) ? 'fail' : /PASS|LEAD|NEAR/.test(v) ? 'good' : ''), textContent: v }) : '');
 
 // ------------------------------------------------------------------ studies list
-const homeSort = ['date', -1]; let homeText = '';
+const homeSort = ['date', -1]; let homeText = '', scores = null, scoresAt = '', byStudy = false;
 function home() {
   cls(false, true); $('crumbs').replaceChildren(); painters = []; document.title = WEB ? 'Backtests | Six7 Alpha' : 'Open Book';
   const box = el('div'), inbox = el('div'), found = el('span', { className: 'mute', role: 'status' }), inp = el('input', { type: 'search', placeholder: 'Find a study', 'aria-label': 'Find a study by name, idea or verdict', value: homeText });
@@ -125,7 +125,12 @@ function home() {
     if (OWNER) inbox.replaceChildren(...threadList()); else if (S.notes.length) inbox.replaceChildren(el('h2', { textContent: 'Discussions' }), el('p', { className: 'mute', textContent: 'What we asked about single trades, and what the test said.' }), ...talk()); };
   inp.oninput = () => { homeText = inp.value; draw(); };
   draw(); painters.push(draw);
-  $('app').replaceChildren(el('div', { className: OWNER || S.notes.length ? 'home' : 'home one' }, el('div', {}, el('div', { className: 'title' }, el('h1', { textContent: WEB ? 'Backtests' : 'Studies' }), WEB && !OWNER ? el('button', { type: 'button', className: 'go', textContent: 'Add an idea', onclick: () => go('#/new-idea') }) : null), el('p', { className: 'lead', textContent: !WEB ? 'Open a study to step through each buy, sell and stop on the chart, with the reason for it.' : 'Bring a trading idea. We test it in the open, pass or fail, and show every trade. Open a study to step through each buy, sell and stop, with the reason for it.' }), el('p', {}, el('a', { href: '#/standard', textContent: 'What a rule must do to pass' }), ': it has to beat holding SPY, not just make money.'), S.studies.length ? el('div', { className: 'finder' }, inp, found) : null, box), OWNER ? el('div', {}, el('h1', { textContent: 'Your notes' }), inbox) : S.notes.length ? el('div', {}, inbox) : null));
+  // every rule next to SPY first; the list of studies is the other view
+  const top = el('div'), view = el('div'), at = JSON.stringify(S.versions), ctx = { el, sortable, badge, go, link }, studies = el('div', {}, el('div', { className: 'finder' }, inp, found), box); let failed = '';
+  const paint = () => { const ok = scores && scoresAt === at, seg = el('div', { className: 'seg views', role: 'group', 'aria-label': 'How to list the backtests' }, ...[[false, 'All rules against SPY'], [true, `By study (${S.studies.length})`]].map(([k, text]) => el('button', { type: 'button', 'aria-pressed': String(byStudy === k), textContent: text, onclick: () => { byStudy = k; paint(); } })));
+    top.replaceChildren(...(ok ? [scoreHead(ctx, scores)] : []), seg); view.replaceChildren(byStudy ? studies : ok ? scoreTable(ctx, scores) : failed ? el('div', {}, el('p', { className: 'mute', textContent: failed }), studies) : el('p', { className: 'pad mute', role: 'status', textContent: 'Working out every rule against SPY. After a new study this can take a minute.' })); };
+  if (S.studies.length) { paint(); if (scoresAt !== at) api('scores').then((d) => { scores = d; scoresAt = at; }, (e) => { failed = `The comparison with SPY could not be loaded (${e.message}).`; }).then(() => { if (view.isConnected) paint(); }); } else view.append(box);
+  $('app').replaceChildren(el('div', { className: OWNER ? 'home' : 'home one' }, el('div', {}, el('div', { className: 'title' }, el('h1', { textContent: WEB ? 'Backtests' : 'Studies' }), WEB && !OWNER ? el('button', { type: 'button', className: 'go', textContent: 'Add an idea', onclick: () => go('#/new-idea') }) : null), el('p', { className: 'lead', textContent: !WEB ? 'Every rule you tested, next to simply holding SPY. Click a rule to see each buy and sell on the chart.' : 'Every trading rule we tested, next to simply holding SPY. Click a rule to see each buy and sell on the chart.' }), el('p', {}, el('a', { href: '#/standard', textContent: 'What a rule must do to pass' }), ': it has to beat holding SPY, not just make money.'), top, view), OWNER ? el('div', {}, el('h1', { textContent: 'Your notes' }), inbox) : S.notes.length ? el('div', { className: 'talks' }, inbox) : null));
 }
 
 // ------------------------------------------------------------------ one study
