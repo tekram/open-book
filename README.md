@@ -78,6 +78,7 @@ The first start installs what it needs into a `.venv` folder here, which takes a
 ## Use it
 
 - **Add an idea.** Say which stocks, when to buy, when to sell and where the stop goes. The page shows when it is being tested, when the agent has a question, and when the study is ready.
+- **Swing or intraday.** Daily bars or minute bars (5 minutes to 1 hour), on the same page. Say "on 10-minute bars" in your idea. Free minute prices go back about 60 days, hourly ones two years; your own files can hold more.
 - **Leave a note.** Click a trade or a day on the chart. The answer appears in the same place.
 - **Paper test a rule.** Leave the note "start a paper test of this" on a rule. The agent freezes it with a start day in the future, and the **Paper tests** page follows it from there: account against SPY, trades won, average trade and how many trades it still needs. `python -m study_review paper` adds the new days; run it once a day after the close.
 - **Follow paper tests from elsewhere.** The Set up page takes the address of a list of tests. Ours: `https://www.six7alpha.com/api/lab/paper-tests`.

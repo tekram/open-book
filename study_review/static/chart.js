@@ -4,7 +4,19 @@ const AX = 60, TOP = 20, STRIP = 46, DATES = 20;
 const MON = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
 export const usd = (v) => '$' + Number(v).toFixed(2);
 export const pct = (v, n = 1) => (v >= 0 ? '+' : '\u2212') + Math.abs(v * 100).toFixed(n) + '%';
-export const day = (s, year = true) => `${MON[+s.slice(5, 7) - 1]} ${+s.slice(8, 10)}${year ? ', ' + s.slice(0, 4) : ''}`;
+/** "2026-01-05" or, on intraday bars, "2026-01-05 10:30" (New York time). */
+export const day = (s, year = true) => `${MON[+s.slice(5, 7) - 1]} ${+s.slice(8, 10)}${year ? ', ' + s.slice(0, 4) : ''}${s.length > 10 ? ', ' + s.slice(11) : ''}`;
+/** Bar length in minutes, null for daily bars. The same rule as minutes() in db.py. */
+export const minutes = (study) => { const m = /^(\d{1,3})(m|h)$/.exec(study.timeframe || ''); return m ? +m[1] * (m[2] === 'h' ? 60 : 1) : null; };
+export const barName = (m) => (!m ? 'daily' : m % 60 ? `${m}-minute` : m === 60 ? '1-hour' : `${m / 60}-hour`);
+/** How long a trade lasted, in words. */
+export function lasted(t) {
+  if (t.entry_date.length < 11 || !t.exit_date || t.exit_date.slice(0, 10) !== t.entry_date.slice(0, 10)) return t.days == null ? '' : `${t.days} day${t.days === 1 ? '' : 's'}`;
+  const at = (s) => +s.slice(11, 13) * 60 + +s.slice(14, 16), n = at(t.exit_date) - at(t.entry_date); return !n ? 'one bar' : n < 60 ? `${n} min` : `${Math.floor(n / 60)} h${n % 60 ? ` ${n % 60} min` : ''}`;
+}
+/** From and to, without saying the year or the day twice. */
+export function span(a, b) { const same = (n) => a.slice(0, n) === b.slice(0, n); return same(10) && a.length > 10 ? `${day(a)} to ${b.slice(11)}` : same(4) ? `${day(a, false)} to ${day(b)}` : `${day(a)} to ${day(b)}`; }
+let unit = 'day';
 
 /** Holding after each change as [date, weight]: the rule's own steps, or built from its trades. */
 export function steps(rule, symbol) {
@@ -56,7 +68,7 @@ export class Chart {
   destroy() { cancelAnimationFrame(this.raf); document.removeEventListener('s7:theme', this.mqf); this.ro.disconnect(); this.mq.removeEventListener('change', this.mqf); }
 
   /** bars = API reply. The view is kept when only the rule changes. */
-  setBars(bars) { cancelAnimationFrame(this.raf); this.d = bars; this.adr = null; this.ix = new Map(bars.dates.map((d, i) => [d, i])); this.view = [Math.max(0, bars.dates.length - 252), bars.dates.length]; }
+  setBars(bars) { cancelAnimationFrame(this.raf); this.d = bars; this.intra = (bars.dates[0] || '').length > 10; unit = this.intra ? 'bar' : 'day'; this.adr = null; this.ix = new Map(bars.dates.map((d, i) => [d, i])); this.view = [Math.max(0, bars.dates.length - 252), bars.dates.length]; }
   /** o = {trades, passed, steps, other: {trades, steps} | null, notes: Set of dates, periods, show: Set of line names, label} */
   setOverlay(o) { this.o = o; this.cv.setAttribute('aria-label', o.label); this.draw(); }
   /** First bar on or after a date. */
@@ -64,6 +76,8 @@ export class Chart {
     if (this.ix.has(date)) return this.ix.get(date);
     const a = this.d.dates; let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < date) lo = m + 1; else hi = m; } return lo;
   }
+  /** Last bar of a day: a period ends on a date, intraday bars carry a time. */
+  end(date) { return this.intra && date.length < 11 ? Math.max(0, this.idx(date + '~') - 1) : this.idx(date); }
   focus(t) { this.sel = t; this.selDay = null; const a = this.idx(t.entry_date), b = t.exit_date ? this.idx(t.exit_date) : this.d.dates.length - 1, p = Math.max(25, (b - a) * 0.5); this.glide(a - p, b + p); }
   /** If no trade is in view, move to the newest one, so the chart never opens on an empty stretch. */
   reach(trades) {
@@ -73,6 +87,8 @@ export class Chart {
   }
   focusDay(d, move) { this.sel = null; this.selDay = d; const i = this.idx(d); if (move && (i < this.view[0] || i > this.view[1])) this.glide(i - 60, i + 60); else this.draw(); }
   years(a, b) { this.glide(this.idx(a), this.idx(b)); }
+  /** Show about n bars around the middle of the view. */
+  near(n) { const m = (this.view[0] + this.view[1]) / 2; this.glide(m - n / 2, m + n / 2); }
   px() { return this.W / (this.view[1] - this.view[0]); }
   at(e) { return this.view[0] + (e.clientX - this.cv.getBoundingClientRect().left) / this.px() - 0.5; }
   zoom(k, at = (this.view[0] + this.view[1]) / 2) { this.range(at - (at - this.view[0]) * k, at + (this.view[1] - at) * k); }
@@ -133,7 +149,7 @@ export class Chart {
     c.save(); c.beginPath(); c.rect(0, 0, W, H); c.clip();
     const inView = [];
     for (const p of o.periods) {
-      const x1 = X(this.idx(p.start)) - k / 2, x2 = X(Math.min(this.idx(p.end), d.dates.length - 1)) + k / 2; if (x2 < 0 || x1 > W || x2 <= x1) continue;
+      const x1 = X(this.idx(p.start)) - k / 2, x2 = X(Math.min(this.end(p.end), d.dates.length - 1)) + k / 2; if (x2 < 0 || x1 > W || x2 <= x1) continue;
       inView.push({ p, x1, x2 });
     }
     strip(c, inView, TOP, TOP - 4, 8, C);
@@ -142,7 +158,12 @@ export class Chart {
     c.strokeStyle = C('grid'); c.lineWidth = 1; c.fillStyle = C('mute'); c.textAlign = 'left';
     for (const v of ticks(lo, hi, log)) { const y = Math.round(Y(v)) + 0.5; if (y < TOP || y > B) continue; c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke(); c.fillText('$' + (v < 10 ? +v.toFixed(2) : Math.round(v * 10) / 10), AXX + 6, y); }
     let last = -99; const span = b - a;
-    for (let i = Math.max(1, i0); i <= i1; i++) {
+    if (this.intra) for (let i = Math.max(1, i0); i <= i1; i++) {      // a line between days, and the hours when there is room
+      const q = d.dates[i], nd = q.slice(0, 10) !== d.dates[i - 1].slice(0, 10), hr = !nd && q.endsWith(':00') && k * (i1 - i0) > 0 && this.hourPx() > 58; if (!nd && !hr) continue;
+      const x = Math.round(X(i) - (nd ? k / 2 : 0)) + 0.5; c.strokeStyle = C(nd ? 'line' : 'grid'); if (nd ? k * 39 > 5 : true) { c.beginPath(); c.moveTo(x, TOP); c.lineTo(x, SY); c.stroke(); }
+      if (x - last > (nd ? 52 : 46) && x < W - 40) { c.fillStyle = C(nd ? 'ink' : 'mute'); c.fillText(nd ? day(q.slice(0, 10), false) : q.slice(11), x + 3, H - 9); last = x; }
+    }
+    else for (let i = Math.max(1, i0); i <= i1; i++) {
       const p = d.dates[i - 1], q = d.dates[i], yr = p.slice(0, 4) !== q.slice(0, 4), mo = p.slice(5, 7) !== q.slice(5, 7); if (!(yr || (mo && span < 700))) continue;
       const x = Math.round(X(i) - k / 2) + 0.5; c.strokeStyle = C('grid'); c.beginPath(); c.moveTo(x, TOP); c.lineTo(x, SY); c.stroke();
       if (x - last > 42 && x < W - 28) { c.fillStyle = C(yr ? 'ink' : 'mute'); c.fillText(yr ? q.slice(0, 4) : MON[+q.slice(5, 7) - 1], x + 3, H - 9); last = x; }
@@ -168,7 +189,7 @@ export class Chart {
       for (let i = i0; i <= i1; i++) { const x = X(i), y1 = Y(Math.max(d.open[i], d.close[i])), h = Math.max(1, Math.abs(Y(d.open[i]) - Y(d.close[i]))), up = d.close[i] >= d.open[i]; c.strokeStyle = up ? UL : DN; c.beginPath(); c.moveTo(x, Y(d.high[i])); c.lineTo(x, Y(d.low[i])); c.stroke();
         c.fillStyle = up ? UP : DN; c.fillRect(x - w / 2, y1, w, h); if (w > 2) c.strokeRect(x - w / 2, y1, w, h); } }
     // labels sit on a small sheet-coloured plate, text in ink; a taken spot is skipped unless the label must show
-    const used = [], plate = (t, x, y, must, col) => { font(600); const w = c.measureText(t).width + 8; x = Math.min(Math.max(x - w / 2, 2), W - w - 2); let q = null;
+    const used = [], dec = this.intra ? 2 : 1, plate = (t, x, y, must, col) => { font(600); const w = c.measureText(t).width + 8; x = Math.min(Math.max(x - w / 2, 2), W - w - 2); let q = null;
       for (const dy of must ? [0, 18, -18, 36, -36, 54, -54] : [0]) { const yy = Math.min(Math.max(y + dy, TOP + 9), B - 9); if (!used.some((u) => x < u[0] + u[2] && u[0] < x + w && Math.abs(u[1] - yy) < 17)) { q = yy; break; } }
       if (q == null) { if (!must) return; q = y; } used.push([x, q, w]); c.fillStyle = C('sheet'); c.globalAlpha = 0.9; c.fillRect(x, q - 8, w, 16); c.globalAlpha = 1; if (col) { c.fillStyle = C(col); c.fillRect(x, q - 8, 2, 16); } c.fillStyle = C('ink'); c.fillText(t, x + 5, q); };
     const tri = (x, y, up, col, hollow, z = 6) => { c.beginPath(); const q = up ? 1 : -1; c.moveTo(x, y); c.lineTo(x + z, y + q * z * 1.7); c.lineTo(x - z, y + q * z * 1.7); c.closePath(); c.fillStyle = hollow ? C('sheet') : C(col); c.fill(); c.lineWidth = 1.5; c.strokeStyle = hollow ? C(col) : C('sheet'); c.stroke(); };
@@ -187,9 +208,9 @@ export class Chart {
     if (s) { const lng = s.side === 'long', e = this.idx(s.entry_date), x = s.exit_date ? this.idx(s.exit_date) : d.dates.length - 1, w = words(s);
       if (s.stop_price != null) plate(`Stop ${usd(s.stop_price)}`, sx[0] - 40, Y(s.stop_price), true, 'stop');
       plate(`${w[0]} ${usd(s.entry_price)}`, sx[0], lng ? Y(d.low[e]) + 30 : Y(d.high[e]) - 30, true, lng ? 'buy' : 'sell');
-      plate(`${s.exit_date ? w[1] : 'Still open'} ${usd(s.exit_price)}  ${pct(s.net_return)}`, sx[1], lng ? Y(d.high[x]) - 30 : Y(d.low[x]) + 30, true, s.exit_date ? (lng ? 'sell' : 'buy') : null); }
+      plate(`${s.exit_date ? w[1] : 'Still open'} ${usd(s.exit_price)}  ${pct(s.net_return, dec)}`, sx[1], lng ? Y(d.high[x]) - 30 : Y(d.low[x]) + 30, true, s.exit_date ? (lng ? 'sell' : 'buy') : null); }
     if (s) for (const [n, v] of s.marks || []) plate(`${n} ${usd(v)}`, X(this.idx(s.entry_date) - 40), Y(v) - 10, true, 'pen');
-    if (few) for (const t of seen) if (t !== s && t.exit_date) { const x = this.idx(t.exit_date), lng = t.side === 'long'; plate(pct(t.net_return), X(x), lng ? Y(d.high[x]) - 25 : Y(d.low[x]) + 25, false); }
+    if (few) for (const t of seen) if (t !== s && t.exit_date) { const x = this.idx(t.exit_date), lng = t.side === 'long'; plate(pct(t.net_return, dec), X(x), lng ? Y(d.high[x]) - 25 : Y(d.low[x]) + 25, false); }
     font();
     // the owner's pen: a violet flag over every day or trade with a note
     for (const n of o.notes) { const i = this.ix.get(n); if (i == null || i < a - 1 || i > b) continue; const x = X(i); c.strokeStyle = c.fillStyle = C('pen'); c.lineWidth = 1.5; c.beginPath(); c.moveTo(x, TOP + 1); c.lineTo(x, TOP + 17); c.stroke(); c.beginPath(); c.moveTo(x, TOP); c.lineTo(x + 11, TOP + 4.5); c.lineTo(x, TOP + 9); c.fill(); }
@@ -208,6 +229,8 @@ export class Chart {
     for (const [y, q, t, col] of names) { if (NM) { c.strokeStyle = C(col || 'ind1'); c.lineWidth = 1; if (y > TOP - 4 && y < B + 4) { c.beginPath(); c.moveTo(W, y); c.lineTo(W + 8, q); c.stroke(); } c.fillStyle = C(col ? 'ink' : 'mute'); c.fillText(t, W + 11, q); } else if (col) { c.textAlign = 'right'; c.lineWidth = 3; c.strokeStyle = C('sheet'); c.strokeText(t, W - 4, q - 7); c.fillStyle = C('ink'); c.fillText(t, W - 4, q - 7); c.textAlign = 'left'; } }
     if (log) { c.fillStyle = C('mute'); c.fillText('log scale', AXX + 6, 8); }
   }
+  /** Width of one hour on an intraday chart. */
+  hourPx() { const at = (s) => +s.slice(11, 13) * 60 + +s.slice(14, 16), D = this.d.dates, step = D.length > 1 ? Math.abs(at(D[1]) - at(D[0])) || 60 : 60; return (60 / step) * this.px(); }
   mark(t, tri, X, Y, off, hollow) {
     const d = this.d, lng = t.side === 'long', e = this.idx(t.entry_date), z = this.px() < 2.2 ? 4 : 6; if (e >= d.dates.length) return;
     const put = (i, up) => { const x = X(i), y = up ? Y(d.low[i]) + off : Y(d.high[i]) - off; tri(x, y, up, up ? 'buy' : 'sell', hollow, z); if (!hollow) this.hits.push({ x, y: y + (up ? 6 : -6), t }); };
@@ -217,7 +240,7 @@ export class Chart {
 
 /** What the two ends of a trade are called. */
 export function words(t) { return t.side === 'trim' ? ['Trim', 'Refill'] : t.side === 'short' ? ['Short', 'Cover'] : ['Buy', 'Sell']; }
-export function name(k) { const m = /^(EMA|SMA)(\d+)$/.exec(k); return m ? (m[1] === 'EMA' ? `${m[2]} EMA` : `${m[2]}-day average`) : k.startsWith('BB') ? 'Bollinger Bands' : k; }
+export function name(k) { const m = /^(EMA|SMA)(\d+)$/.exec(k); return m ? (m[1] === 'EMA' ? `${m[2]} EMA` : `${m[2]}-${unit} average`) : k.startsWith('BB') ? 'Bollinger Bands' : k; }
 function ticks(lo, hi, log) {
   if (log) { const out = []; for (let e = Math.floor(Math.log10(lo)); e <= Math.ceil(Math.log10(hi)); e++) for (const m of hi / lo > 12 ? [1, 2, 5] : [1, 1.5, 2, 3, 4, 5, 7]) out.push(m * 10 ** e); return out; }
   const raw = (hi - lo) / 6, p = 10 ** Math.floor(Math.log10(raw)), st = [1, 2, 2.5, 5, 10].find((m) => m * p >= raw) * p, out = []; for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) out.push(v); return out;

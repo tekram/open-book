@@ -77,6 +77,12 @@ def connect() -> Iterator[sqlite3.Connection]:
 
 
 # ---------------------------------------------------------------- import
+def minutes(study: dict) -> Optional[int]:
+    """Length of the study's price bars in minutes ("10m", "1h"), or None for daily bars. A study with minute bars is an intraday study."""
+    m = re.fullmatch(r"(\d{1,3})(m|h)", str(study.get("timeframe") or ""))
+    return int(m[1]) * (60 if m[2] == "h" else 1) if m else None
+
+
 def signature(path: Path) -> str:
     st = path.stat()
     return f"{st.st_mtime_ns}:{st.st_size}"
@@ -92,12 +98,16 @@ def import_doc(con: sqlite3.Connection, doc: dict, source: str = "", sig: str = 
     if row and source and row["source"] and row["source"] != source and (ROOT / row["source"]).exists():
         raise ValueError(f"study id {sid!r} is already used by {row['source']}")
     rules, trades, seen = [], [], set()
+    stamp = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d" if minutes(study) else r"\d{4}-\d\d-\d\d")
     for i, r in enumerate(doc["rules"]):
         ts = r.get("trades") or []
         for t in ts:
             sym = t.get("symbol") or (symbols[0] if len(symbols) == 1 else None)
             if not sym:
                 raise ValueError(f"rule {r['id']}: trade {t['entry_date']} has no symbol and the study has {len(symbols)}")
+            for k in ("entry_date", "exit_date"):
+                if t.get(k) and not stamp.fullmatch(t[k]):
+                    raise ValueError(f"rule {r['id']}: {k} {t[k]!r} should look like " + ("2026-01-05 10:30, the New York start time of its bar" if minutes(study) else "2026-01-05"))
             key = (sid, r["id"], sym, t["entry_date"])
             if key in seen:
                 raise ValueError(f"rule {r['id']}: two trades for {sym} on {t['entry_date']}")

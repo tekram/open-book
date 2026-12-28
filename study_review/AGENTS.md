@@ -36,7 +36,23 @@ s.save()
 
 If a rule buys only when the whole market is in some state (SPY or QQQ over an average, VIX, breadth, new highs), always say so in `filter_text`, in plain words. The page shows it next to the buy and sell rule; without it the page only guesses from the buy rule. The list of studies counts the rules that have one.
 
-`Study` handles fills, costs, statistics, the verdict and the export. Read the top of `study_review/backtest.py` for what it fixes in place. A rule that trades from price lines can pass `marks={"Support": function}`: the line is drawn when a trade is opened. `chart_lines` takes `EMA10`, `SMA200` and `BB20,2`. Other indicators there: `sma`, `atr`, `rsi`, `bands`, `crossed_above`. If an idea does not fit (short selling, several positions at once, minute data), say so and test the closest version that does fit, or write the export yourself in the format below.
+`Study` handles fills, costs, statistics, the verdict and the export. Read the top of `study_review/backtest.py` for what it fixes in place. A rule that trades from price lines can pass `marks={"Support": function}`: the line is drawn when a trade is opened. `chart_lines` takes `EMA10`, `SMA200`, `BB20,2` and, on intraday bars, `VWAP`. Other indicators there: `sma`, `atr`, `rsi`, `bands`, `crossed_above`. If an idea does not fit (short selling, several positions at once), say so and test the closest version that does fit, or write the export yourself in the format below.
+
+## Swing or intraday: the same page
+
+Every study goes on the same Studies page. Never build a separate page for intraday work. `timeframe` decides the kind: `1d` is a swing study, minute bars (`5m`, `10m`, `15m`, `30m`, `1h`) make it an intraday study. The page labels it, lets the reader filter on it and draws the minute bars.
+
+```python
+s = Study("spy_morning_dip", "SPY morning dip back over VWAP", idea="A morning drop that gets back over VWAP keeps going.",
+          symbols=["SPY"], start="2024-06-03", judge_from="2025-09-02", timeframe="1h", chart_lines=["EMA20", "VWAP"], costs=0.10)
+s.rule("R1", "Back over VWAP", buy_text="bar closes back above VWAP before noon", sell_text="bar closes below VWAP",
+       buy=lambda b: crossed_above(b.close, vwap(b)) & (b.index.hour < 12), sell=lambda b: b.close < vwap(b))
+```
+
+- One row is one bar, regular hours, indexed by its New York start time. A signal at a bar's close fills at the next bar's open. Every trade is sold by the end of its day unless you pass `overnight=True`. `max_days` counts bars.
+- For something from the daily chart, such as yesterday's close, work it out from the bars of earlier days only.
+- Free minute prices are short: Yahoo has about 60 days of 5-minute bars (used for 5m to 30m) and two years of hourly ones. CSV files can hold more: `SPY_5m.csv` or `SPY_1h.csv`, with the time in the date column. Under 60 judged days no rule can pass, and the page gives no yearly number. Say so in your answer.
+- Costs decide most intraday rules. Never set them lower to get a better result.
 
 ## Honest testing
 
@@ -64,11 +80,11 @@ A test made with another tool can be shown too: write the same file yourself, `{
 
 `review_export.json` holds `{"format": "study-review/1", "study": {...}, "rules": [...]}`.
 
-- study: `id`, `title`, `date`, `idea`, `verdict`, `symbols`, `price_adjust` (`total` or `split`), `costs`, `fills`, `chart_lines`, `adr_days`, `periods` (list of `name`, `start`, `end`, `note`), `criteria` (list of `[word, meaning]`: how the verdicts were decided, shown above the list of rules; `Study` needs none, its standard is shown).
+- study: `id`, `title`, `date`, `idea`, `verdict`, `symbols`, `timeframe` (`1d`, or minute bars such as `10m`), `price_adjust` (`total` or `split`), `costs`, `fills`, `chart_lines`, `adr_days`, `periods` (list of `name`, `start`, `end`, `note`), `criteria` (list of `[word, meaning]`: how the verdicts were decided, shown above the list of rules; `Study` needs none, its standard is shown).
 - rule: `id`, `name`, `status` (`judged` or `exploration`), `verdict`, `finding`, `buy_text`, `sell_text`, `stop_text`, `filter_text`, `stats`, `missed` (short list of the bars a judged rule missed), `levels` (a buy level of `[10, "own"]` draws the moving level from the study's `chart_zones`), `trades`, and `position` for a rule that scales in and out (`[[date, share held], ...]`).
 - trade: `symbol`, `entry_date`, `entry_price`, `entry_why`, `entry_values`, `stop_price`, `size`, `side` (`long`, `short`, `trim`), `exit_date` (null while open), `exit_price`, `exit_kind` (`signal`, `stop`, `time`, `open`), `exit_why`, `exit_values`, `marks` (price lines to draw, `[[name, price], ...]`), `net_return` (after costs, 0.05 = 5%), `worst_dip`, `best_gain`, `days`, `period`.
 
-One rule can have only one trade per stock and buy date.
+One rule can have only one trade per stock and buy date. In an intraday study `entry_date` and `exit_date` carry the New York start time of the bar, `2026-01-05 10:30`, so there it is one trade per stock and bar; `stats` may hold `edge`, the average trade minus that of comparable buys without the signal.
 
 ## Limits
 

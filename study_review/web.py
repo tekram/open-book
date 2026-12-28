@@ -65,10 +65,18 @@ def data_end(study: dict) -> Optional[str]:
     return max((p["end"] for p in study.get("periods") or [] if p.get("end")), default=None)
 
 
-def lines(close, specs) -> dict:
-    """The study's chart_lines as series: EMA5, SMA200, BB20,2 (upper / middle / lower)."""
+def vwap(df):
+    """Average price paid since the open, weighted by volume. Starts again each day."""
+    day, p = df.index.normalize(), (df["high"] + df["low"] + df["close"]) / 3
+    return (p * df["volume"]).groupby(day).cumsum() / df["volume"].groupby(day).cumsum().where(lambda v: v > 0)
+
+
+def lines(close, specs, df=None) -> dict:
+    """The study's chart_lines as series: EMA5, SMA200, BB20,2 (upper / middle / lower), and VWAP on intraday bars."""
     out = {}
     for s in specs or []:
+        if s == "VWAP" and df is not None:
+            out[s] = [vwap(df)]
         m = re.fullmatch(r"(EMA|SMA)(\d+)", s) or re.fullmatch(r"(BB)(\d+),([\d.]+)", s)
         if not m:
             continue
@@ -98,7 +106,7 @@ def zones(df, specs, adr_days) -> dict:
 
 
 def bars(study: dict, symbol: str) -> dict:
-    """Daily bars and chart lines, adjusted the way the study adjusted them. as_of = the end of the study's data:
+    """Price bars and chart lines, adjusted the way the study adjusted them. as_of = the end of the study's data:
     a dividend paid after the export would otherwise move every candle away from the study's buy and sell prices."""
     if symbol not in (study.get("symbols") or []):
         raise ValueError(f"{symbol} is not in this study")
@@ -112,8 +120,9 @@ def bars(study: dict, symbol: str) -> dict:
 
     def col(s):
         return [None if v != v else float(f"{v:.6g}") for v in s.iloc[i0:].astype(float)]
-    out = {"dates": [d.strftime("%Y-%m-%d") for d in df.index[i0:]], **{k: col(df[k]) for k in ("open", "high", "low", "close")},
-           "lines": {k: [col(s) for s in v] for k, v in lines(df["close"].astype(float), study.get("chart_lines")).items()},
+    m = db.minutes(study)
+    out = {"dates": [d.strftime("%Y-%m-%d %H:%M" if m else "%Y-%m-%d") for d in df.index[i0:]], **{k: col(df[k]) for k in ("open", "high", "low", "close")},
+           "lines": {k: [col(s) for s in v] for k, v in lines(df["close"].astype(float), study.get("chart_lines"), df.astype(float) if m else None).items()},
            **({"zones": {k: col(s) for k, s in zones(df.astype(float), study["chart_zones"], study.get("adr_days")).items()}} if study.get("chart_zones") else {})}
     _BARS[key] = out
     while len(_BARS) > 24:

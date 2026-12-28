@@ -90,34 +90,42 @@ export async function paperPage(ctx) {
 }
 
 /** Every rule of every study in one table, next to holding SPY over the same days. */
-const SC = { text: '', study: '', show: '', all: false, sort: ['diff', -1] };
-export function scoreTable(ctx, d) {
+const SC = { text: '', study: '', show: '', all: false, sort: ['diff', -1], sort2: ['avg', -1] };
+const MONTH = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+/** The years a rule covers; the months when it is all in one year. */
+const covers = (r) => { if (!r.from) return ''; const y = (s) => s.slice(0, 4), m = (s) => MONTH[+s.slice(5, 7) - 1]; return y(r.from) !== y(r.to) ? `${y(r.from)}\u2013${y(r.to)}` : r.from.slice(5, 7) === r.to.slice(5, 7) ? `${m(r.from)} ${y(r.to)}` : `${m(r.from)}\u2013${m(r.to)} ${y(r.to)}`; };
+export function scoreTable(ctx, d, kind = '') {
   const { el, sortable, badge, go, link } = ctx, box = el('div'), found = el('span', { className: 'mute', role: 'status' });
   const p = (v, n = 1) => { if (v == null) return ''; const x = +(v * 100).toFixed(n); return (x > 0 ? '+' : x < 0 ? '\u2212' : '') + Math.abs(x).toFixed(n) + '%'; }, diff = (r) => (r.cagr == null || r.spy == null ? null : r.cagr - r.spy);
+  const weeks = d.rows.length > 0 && d.rows.every((r) => r.cagr == null);      // short intraday tests: no yearly numbers, so show the trades instead
   const cols = [
-    ['name', 'Rule', (r) => r.name.toLowerCase(), (r) => el('div', {}, el('a', { href: link(r.study, r.rule), textContent: r.name, style: 'font-weight:600' }), el('div', { className: 'idea', textContent: r.title }), r.held > 1.05 ? el('div', { className: 'lever', textContent: 'Borrowed money or a 2x/3x fund' }) : null), 0, 1],
-    ['diff', 'Against SPY', diff, (r) => { const v = diff(r); return el('b', { className: v == null ? '' : v > 0 ? 'up' : 'down', textContent: v == null ? 'no SPY prices' : p(v).replace('%', '') }); }, 1, 0, 1, 'Points a year more or less than holding SPY'],
+    ['name', 'Rule', (r) => r.name.toLowerCase(), (r) => el('div', {}, el('a', { href: link(r.study, r.rule), textContent: r.name, style: 'font-weight:600' }), el('div', { className: 'idea', textContent: r.title }), r.minutes && !kind ? el('span', { className: 'badge kind', textContent: 'Intraday' }) : null, r.held > 1.05 ? el('div', { className: 'lever', textContent: 'Borrowed money or a 2x/3x fund' }) : null), 0, 1],
+    ['diff', 'Against SPY', diff, (r) => { const v = diff(r); return el('b', { className: v == null ? '' : v > 0 ? 'up' : 'down', textContent: v != null ? p(v).replace('%', '') : r.days != null && r.days < 60 ? 'too short' : 'no SPY prices', title: v == null && r.days != null && r.days < 60 ? `${r.days} trading days say nothing about a year. Average trade ${p(r.avg, 2)}` : '' }); }, 1, 0, 1, 'Points a year more or less than holding SPY'],
     ['cagr', 'Rule a year', (r) => r.cagr, (r) => p(r.cagr), 1, 0, 1, 'Return a year after costs'], ['spy', 'SPY a year', (r) => r.spy, (r) => p(r.spy), 1, 0, 1, 'Holding SPY over the same days, with dividends'],
     ['verdict', 'Verdict', (r) => r.verdict || '~', (r) => (r.judged ? el('div', {}, badge(r.verdict), r.why ? el('div', { className: 'why', title: r.why.full, textContent: r.why.short }) : null) : el('span', { className: 'mute', title: 'A version tried along the way. It never took the full test', textContent: 'not judged' }))],
     ['hold', 'Just held', (r) => r.hold, (r) => p(r.hold), 1, 0, 1, 'Simply holding what the rule traded, a year'],
     ['dd', 'Largest drop', (r) => r.dd, (r) => el('div', {}, p(r.dd, 0), r.spy_dd == null ? null : el('div', { className: 'idea', textContent: `SPY ${p(r.spy_dd, 0)}` })), 1, 0, 0, 'The worst fall from a high, and the worst fall of SPY over the same days'],
     ['held', 'In market', (r) => r.held, (r) => (r.held == null ? '' : Math.round(r.held * 100) + '%'), 1, 0, 1, 'How much of the money was in the market on an average day. Over 100% means borrowed money or a 2x or 3x fund'],
-    ['trades', 'Trades', (r) => r.trades, (r) => r.trades.toLocaleString('en-US'), 1, 0, 1], ['from', 'Years', (r) => r.from, (r) => (r.from ? `${r.from.slice(0, 4)}\u2013${r.to.slice(0, 4)}` : '')]];
+    ['trades', 'Trades', (r) => r.trades, (r) => r.trades.toLocaleString('en-US'), 1, 0, 1], ['from', 'Years', (r) => r.from, covers]];
+  const short = [cols[0], ['avg', 'Average trade', (r) => r.avg, (r) => el('b', { className: Math.abs(r.avg || 0) < 5e-5 ? '' : r.avg > 0 ? 'up' : 'down', textContent: p(r.avg, 2) }), 1, 0, 1, 'Average result of one trade, after costs'], ['win', 'Won', (r) => r.win, (r) => (r.win == null ? '' : Math.round(r.win * 100) + '%'), 1, 0, 1, 'Share of trades that made money after costs'],
+    ...(d.rows.some((r) => r.edge != null) ? [['edge', 'Against similar trades', (r) => r.edge, (r) => p(r.edge, 2), 1, 0, 1, 'Average trade minus that of comparable buys without the signal, as the study measured it']] : []), cols.find((c) => c[0] === 'verdict'), cols.find((c) => c[0] === 'trades'), ['days', 'Days tested', (r) => r.days, (r) => String(r.days ?? ''), 1, 0, 1], ['from', 'When', (r) => r.from, covers]];
+  const use = weeks ? short : cols, sort = weeks ? SC.sort2 : SC.sort;
   const shows = [['judged', 'Took the full test', (r) => r.judged], ['beat', 'Made more than SPY', (r) => diff(r) > 0], ['all', 'All', () => true]], seg = el('div', { className: 'seg', role: 'group', 'aria-label': 'Which rules to show' });
   const inp = el('input', { type: 'search', placeholder: 'Find a rule', 'aria-label': 'Find a rule by name or study', value: SC.text, oninput: () => { SC.text = inp.value; draw(); } });
   const pick = el('select', { 'aria-label': 'Show one study', onchange: () => { SC.study = pick.value; draw(); } }, el('option', { value: '', textContent: 'All studies' }), ...[...new Map(d.rows.map((r) => [r.study, r.title]))].map(([id, title]) => el('option', { value: id, textContent: title, selected: id === SC.study })));
   if (!SC.show) SC.show = d.judged ? 'judged' : 'all';
+  if (SC.study && !d.rows.some((r) => r.study === SC.study)) { SC.study = ''; pick.value = ''; }
   const draw = () => {
-    const w = SC.text.toLowerCase().split(/\s+/).filter(Boolean), base = d.rows.filter((r) => (!SC.study || r.study === SC.study) && w.every((x) => `${r.name} ${r.title}`.toLowerCase().includes(x))), hit = base.filter(shows.find((s) => s[0] === SC.show)[2]);
-    seg.replaceChildren(...shows.map(([k, label, f]) => el('button', { type: 'button', 'aria-pressed': String(k === SC.show), textContent: `${label} (${base.filter(f).length})`, onclick: () => { SC.show = k; SC.all = false; draw(); } })));
-    const table = sortable(cols, hit, SC.sort, (r) => go(link(r.study, r.rule)), draw), body = table.tBodies[0]; if (!SC.all) while (body.rows.length > 50) body.lastChild.remove();
+    const w = SC.text.toLowerCase().split(/\s+/).filter(Boolean), base = d.rows.filter((r) => (!SC.study || r.study === SC.study) && w.every((x) => `${r.name} ${r.title}`.toLowerCase().includes(x))), is = shows.find((s) => s[0] === SC.show), none = is[0] !== 'all' && !base.some(is[2]), show = none ? 'all' : SC.show, hit = none ? base : base.filter(is[2]);      // never an empty table while there are rules: show them all
+    seg.replaceChildren(...shows.map(([k, label, f]) => el('button', { type: 'button', 'aria-pressed': String(k === show), disabled: k !== 'all' && !base.some(f), textContent: `${label} (${base.filter(f).length})`, onclick: () => { SC.show = k; SC.all = false; draw(); } })));
+    const table = sortable(use, hit, sort, (r) => go(link(r.study, r.rule)), draw), body = table.tBodies[0]; if (!SC.all) while (body.rows.length > 50) body.lastChild.remove();
     found.textContent = hit.length > 50 && !SC.all ? `First 50 of ${hit.length} rules` : `${hit.length} rules`;
     box.replaceChildren(hit.length ? el('div', { className: 'sheet score', tabIndex: 0, role: 'region', 'aria-label': 'All rules against SPY' }, table) : el('p', { className: 'pad mute', textContent: 'No rule matches.' }), ...(hit.length > 50 && !SC.all ? [el('p', {}, el('button', { type: 'button', textContent: `Show all ${hit.length}`, onclick: () => { SC.all = true; draw(); } }))] : []));
   };
   draw();
   return el('div', {}, el('div', { className: 'finder' }, seg, inp, pick, found), box,
     el('details', {}, el('summary', { textContent: 'How this is compared' }), el('p', { textContent: 'Each rule and SPY cover the same days, after trading costs. SPY includes its dividends. Where a study published its own test result, that number is shown and covers only the years kept apart for judging. The other rules cover all the years they were run on, including years used to choose them, so they look better than they should.' }),
-      el('p', { textContent: 'With several stocks the money is split evenly over the ones the rule traded, and idle cash earns nothing. A rule that is rarely in the market therefore makes little a year, even when its trades are good. Some studies use prices without dividends, which costs their rules up to about 2 points a year here.' })));
+      el('p', { textContent: 'With several stocks the money is split evenly over the ones the rule traded, and idle cash earns nothing. A rule that is rarely in the market therefore makes little a year, even when its trades are good. A test shorter than 60 trading days gets no yearly number: choose Intraday above to see its average trade instead. Some studies use prices without dividends, which costs their rules up to about 2 points a year here.' })));
 }
 /** The three numbers above the table. */
 export function scoreHead(ctx, d) {

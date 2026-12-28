@@ -1,5 +1,5 @@
 // Growth of $1 (rule against buy and hold) and one bar per trade. Plain canvas, same colours as the price chart.
-import { steps, pct, day, words, strip } from './chart.js';
+import { steps, pct, day, words, strip, lasted, span } from './chart.js';
 
 const css = (box) => { const s = getComputedStyle(box); return (k) => s.getPropertyValue('--' + k).trim(); };
 const money = (v) => '$' + (v >= 100 ? Math.round(v).toLocaleString('en-US') : v >= 10 ? String(+v.toFixed(1)) : v.toFixed(2));
@@ -8,7 +8,7 @@ const money = (v) => '$' + (v >= 100 ? Math.round(v).toLocaleString('en-US') : v
  *  Position rules change at the close; other rules are marked from their trades' own prices. Idle cash earns nothing, borrowing is free. */
 export function growth(study, rule, symbol, bars) {
   const D = bars.dates, C = bars.close, P = study.periods || [], cost = (parseFloat(study.costs) || 0) / 200, first = (d) => { let i = 0; while (i < D.length && D[i] < d) i++; return i; };
-  const a = P.length ? first(P[0].start) : 0; let z = D.length - 1; if (P.length) while (z > a && D[z] > P[P.length - 1].end) z--;
+  const a = P.length ? first(P[0].start) : 0; let z = D.length - 1; if (P.length) while (z > a && D[z].slice(0, 10) > P[P.length - 1].end) z--;
   const ret = new Float64Array(D.length), inv = new Float64Array(D.length), ix = new Map(D.map((d, i) => [d, i]));
   if (rule.position) { const st = new Map(steps(rule, symbol)); let w = 0;
     for (let i = a; i <= z; i++) { if (i > a) ret[i] += w * (C[i] / C[i - 1] - 1); inv[i] = Math.abs(w); const n = st.get(D[i]); if (n != null) { ret[i] -= Math.abs(n - w) * cost; w = n; } }
@@ -19,18 +19,27 @@ export function growth(study, rule, symbol, bars) {
     ret[e] -= Math.abs(w) * cost; ret[x] -= Math.abs(w) * cost; }
   const out = { dates: D.slice(a, z + 1), rule: [], hold: [], held: Array.from(inv.subarray(a, z + 1)) }; let v = 1;
   for (let i = a; i <= z; i++) { v = Math.max(0, v * (1 + ret[i])); out.rule.push(v); out.hold.push(C[i] / C[a]); }
-  return out;
+  if (!D.length || D[0].length < 11) return out;
+  const g = { dates: [], rule: [], hold: [], held: [] }; let sum = 0, n = 0;      // intraday: one point a day, so yearly numbers mean the same as on daily bars
+  out.dates.forEach((d, i) => { sum += out.held[i]; n++; const nx = out.dates[i + 1]; if (nx && nx.slice(0, 10) === d.slice(0, 10)) return; g.dates.push(d.slice(0, 10)); g.rule.push(out.rule[i]); g.hold.push(out.hold[i]); g.held.push(sum / n); sum = n = 0; });
+  return g;
 }
-export function summary(vals) { let top = 0, dd = 0; for (const v of vals) { top = Math.max(top, v); dd = Math.min(dd, v / top - 1); } return { cagr: Math.pow(vals[vals.length - 1], 252 / Math.max(1, vals.length - 1)) - 1, dd, end: vals[vals.length - 1] }; }
+/** Below this many days a yearly number would be a guess, so none is given. */
+const SHORT = 60;
+export const yearly = (x) => (x.cagr == null ? `${pct(x.end - 1)} in all` : `${pct(x.cagr)} a year`);
+export function summary(vals) { let top = 0, dd = 0; for (const v of vals) { top = Math.max(top, v); dd = Math.min(dd, v / top - 1); } return { cagr: vals.length <= SHORT ? null : Math.pow(vals[vals.length - 1], 252 / Math.max(1, vals.length - 1)) - 1, dd, end: vals[vals.length - 1] }; }
 
 /** Totals for the days from..to (both optional): the rule's line or the hold line, and the trades bought in those days. */
 export function totals(g, key, from, to, trades) {
   const D = g.dates; let a = 0, z = D.length - 1; while (from && a < z && D[a] < from) a++; while (to && z > a && D[z] > to) z--;
   const b = Math.max(0, a - 1), vals = g[key].slice(b, z + 1).map((v) => v / g[key][b]), r = vals.slice(1).map((v, i) => (vals[i] > 0 ? v / vals[i] - 1 : 0)), n = r.length, m = r.reduce((s, x) => s + x, 0) / n, sd = Math.sqrt(r.reduce((s, x) => s + (x - m) ** 2, 0) / (n - 1));
-  const out = { ...summary(vals), sharpe: sd > 1e-9 ? (m / sd) * Math.sqrt(252) : null, held: key === 'rule' ? g.held.slice(b + 1, z + 1).reduce((s, x) => s + x, 0) / n : 1 };
-  if (trades) { const T = trades.filter((t) => t.net_return != null && (!from || t.entry_date >= from) && (!to || t.entry_date <= to)).map((t) => t.net_return), sum = (l) => l.reduce((s, x) => s + x, 0), lost = -sum(T.filter((x) => x < 0));
-    Object.assign(out, { n: T.length, win: T.length ? T.filter((x) => x > 0).length / T.length : null, mean: T.length ? sum(T) / T.length : null, pf: lost > 0 ? sum(T.filter((x) => x > 0)) / lost : null, worst: T.length ? Math.min(...T) : null }); }
-  return out;
+  const out = { ...summary(vals), sharpe: sd > 1e-9 && n >= SHORT ? (m / sd) * Math.sqrt(252) : null, held: key === 'rule' ? g.held.slice(b + 1, z + 1).reduce((s, x) => s + x, 0) / n : 1 };
+  return trades ? Object.assign(out, tally(trades, from, to)) : out;
+}
+/** Numbers that need only the trades, so they also work for all stocks together. */
+export function tally(trades, from, to) {
+  const T = trades.filter((t) => t.net_return != null && (!from || t.entry_date >= from) && (!to || t.entry_date.slice(0, 10) <= to)).map((t) => t.net_return), sum = (l) => l.reduce((s, x) => s + x, 0), lost = -sum(T.filter((x) => x < 0));
+  return { n: T.length, win: T.length ? T.filter((x) => x > 0).length / T.length : null, mean: T.length ? sum(T) / T.length : null, pf: lost > 0 ? sum(T.filter((x) => x > 0)) / lost : null, worst: T.length ? T.reduce((a, x) => Math.min(a, x)) : null };
 }
 
 class Plot {
@@ -60,6 +69,7 @@ export class Growth extends Plot {
       const seen = []; for (const p of o.periods || []) { const a = g.dates.findIndex((d) => d >= p.start); let b = g.dates.length - 1; while (b > 0 && g.dates[b] > p.end) b--; if (a >= 0 && b > a) seen.push({ p, x1: X(a), x2: X(b) }); } strip(c, seen, T, T - 6, 9, C);
       c.lineWidth = 1; for (let e = -4; e < 7; e++) for (const m of hi / lo > 30 ? [1, 3] : [1, 1.5, 2, 3, 5, 7]) { const v = m * 10 ** e; if (v < lo || v > hi) continue; const y = Math.round(Y(v)) + 0.5; c.strokeStyle = C(v === 1 ? 'line' : 'grid'); c.beginPath(); c.moveTo(L, y); c.lineTo(E, y); c.stroke(); c.fillStyle = C('mute'); c.textAlign = 'right'; c.fillText(money(v), L - 7, y); c.textAlign = 'left'; }
       let last = -99; for (let i = 1; i < n; i++) if (g.dates[i].slice(0, 4) !== g.dates[i - 1].slice(0, 4) && X(i) - last > 44 && X(i) < E - 26) { last = X(i); c.fillStyle = C('mute'); c.fillText(g.dates[i].slice(0, 4), last, H - 9); c.fillRect(last, B, 1, 4); }
+      if (last < 0) for (let i = 0, st = Math.max(1, Math.ceil(n / (w / 90))); i < n; i += st) if (X(i) < E - 40) { c.fillStyle = C('mute'); c.fillText(day(g.dates[i], false), X(i), H - 9); c.fillRect(X(i), B, 1, 4); }      // all in one year: name the days
     }
     for (const [k, , col, lw] of series) { c.strokeStyle = C(col); c.lineWidth = mini ? lw * 0.8 : lw; c.lineJoin = 'round'; c.setLineDash(k === 'other' ? [5, 4] : []); c.beginPath(); val(k).forEach((v, i) => (i ? c.lineTo(X(i), Y(v)) : c.moveTo(X(i), Y(v)))); c.stroke(); } c.setLineDash([]);
     if (mini) return;
@@ -82,8 +92,9 @@ export class Trades extends Plot {
     for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) { const y = Math.round(Y(v)) + 0.5; c.strokeStyle = C(Math.abs(v) < 1e-9 ? 'mute' : 'grid'); c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); c.fillStyle = C('mute'); c.fillText(pct(Math.abs(v) < 1e-9 ? 0 : v, st < 0.01 ? 1 : 0).replace(/^\+0%$/, '0%'), w + 6, y); }
     const i0 = this.at && this.at[0] < k * n ? Math.min(n - 1, Math.floor(this.at[0] / k)) : -1;
     L.forEach((t, i) => { const y0 = Y(0), y = Y(t.net_return), on = t === this.sel || i === i0; c.fillStyle = C(t.net_return > 0 ? 'buy' : 'stop'); c.globalAlpha = on || (!this.sel && i0 < 0) ? 1 : 0.55; c.fillRect(i * k, Math.min(y, y0), Math.max(1, k - gap), Math.max(1, Math.abs(y - y0))); if (t === this.sel) { c.globalAlpha = 1; c.fillStyle = C('ink'); c.fillRect(i * k, B + 1, Math.max(3, k - gap), 3); } }); c.globalAlpha = 1;
-    if (!this.by) { let last = -99; L.forEach((t, i) => { if (i && t.entry_date.slice(0, 4) === L[i - 1].entry_date.slice(0, 4)) return; const x = i * k; if (x - last < 40 || x > w - 26) return; last = x; c.fillStyle = C('mute'); c.fillText(t.entry_date.slice(0, 4), x, H - 8); }); } else { c.fillStyle = C('mute'); c.fillText('worst', 0, H - 8); c.textAlign = 'right'; c.fillText('best', k * n, H - 8); c.textAlign = 'left'; }
+    if (!this.by) { let last = -99; L.forEach((t, i) => { if (i && t.entry_date.slice(0, 4) === L[i - 1].entry_date.slice(0, 4)) return; const x = i * k; if (x - last < 40 || x > w - 26) return; last = x; c.fillStyle = C('mute'); c.fillText(t.entry_date.slice(0, 4), x, H - 8); });
+      if (L[0].entry_date.slice(0, 4) === L[n - 1].entry_date.slice(0, 4)) { last = 0; L.forEach((t, i) => { const x = i * k, d = t.entry_date.slice(0, 10); if (!i || d === L[i - 1].entry_date.slice(0, 10) || x - last < 70 || x > w - 40) return; last = x; c.fillText(day(d, false), x, H - 8); }); } } else { c.fillStyle = C('mute'); c.fillText('worst', 0, H - 8); c.textAlign = 'right'; c.fillText('best', k * n, H - 8); c.textAlign = 'left'; }
     this.cv.style.cursor = i0 >= 0 ? 'pointer' : 'default';
-    if (i0 >= 0) { const t = L[i0], v = words(t); this.hot = t; this.say([`${t.symbol} ${pct(t.net_return, 2)}`, `${v[0]} ${day(t.entry_date)}`, t.exit_date ? `${v[1]} ${day(t.exit_date)}, ${t.days} day${t.days === 1 ? '' : 's'}` : 'Still open', t.exit_why || '', 'Click to open'].filter(Boolean), this.at[0], W); } else this.tip.hidden = true;
+    if (i0 >= 0) { const t = L[i0], v = words(t); this.hot = t; this.say([`${t.symbol} ${pct(t.net_return, 2)}`, `${v[0]} ${day(t.entry_date)}`, t.exit_date ? `${v[1]} ${day(t.exit_date)}, ${lasted(t)}` : 'Still open', t.exit_why || '', 'Click to open'].filter(Boolean), this.at[0], W); } else this.tip.hidden = true;
   }
 }

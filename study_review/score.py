@@ -18,7 +18,8 @@ import pandas as pd
 from . import db, prices
 
 logger = logging.getLogger(__name__)
-VERSION = 2                 # bump when the numbers are worked out differently
+VERSION = 3                 # bump when the numbers are worked out differently
+SHORT = 60                  # trading days: below this no yearly return is worked out
 _LOCK = threading.Lock()
 
 
@@ -49,6 +50,7 @@ PLAIN = ((r"similar|equally strong|random days", "No better than similar trades 
          (r"sharpe|goal|fell .* from its high|largest drop", "Too little return for its risk"),
          (r"a year|above spy", "Made less than just holding"),
          (r"average trade|profit factor|cost", "Average trade too small"),
+         (r"only \d+ judged days", "Too few days"),
          (r"only \d+ trades", "Too few trades"))
 
 
@@ -58,7 +60,7 @@ def why(rule: dict) -> Optional[dict]:
     if rule.get("status") != "judged" or not re.match("FAIL|LEAD|NEAR", v):
         return None
     full, m = (rule.get("finding") or "").strip(), rule.get("missed") or []
-    own = re.match(r"Did not pass: (.*?)\.(?= Made | Against |$)", full)
+    own = re.match(r"Did not pass: (.*?)\.(?= Made | Against | Average trade |$)", full)
     bars = m or (own[1].split("; ") if own else [])
     if bars:
         hits = [text for pat, text in PLAIN if any(re.search(pat, b, re.I) for b in bars)]
@@ -111,7 +113,7 @@ def span(study: dict, trades: List[dict], position: Optional[list]) -> Optional[
     """The study's years this rule was run on: periods without one of its trades do not count."""
     P = [p for p in study.get("periods") or [] if p.get("start") and p.get("end")]
     if not position:
-        P = [p for p in P if any(p["start"] <= t["entry_date"] <= p["end"] for t in trades)]
+        P = [p for p in P if any(p["start"] <= t["entry_date"][:10] <= p["end"] for t in trades)]
     if P:
         return [min(p["start"] for p in P), max(p["end"] for p in P)]
     return [min(t["entry_date"] for t in trades), max(t.get("exit_date") or t["entry_date"] for t in trades)] if trades else None
@@ -119,8 +121,14 @@ def span(study: dict, trades: List[dict], position: Optional[list]) -> Optional[
 
 def one(study: dict, rule: dict, trades: List[dict], position: Optional[list], closes, spy: Optional[pd.Series], published: bool = True) -> dict:
     out = {"study": study["id"], "rule": rule["id"], "name": rule.get("name") or rule["id"], "verdict": rule.get("verdict") if rule.get("status") == "judged" else None,
-           "judged": rule.get("status") == "judged", "trades": len(trades), "cagr": None, "spy": None, "hold": None, "dd": None, "spy_dd": None, "held": None, "from": None, "to": None}
+           "judged": rule.get("status") == "judged", "trades": len(trades), "cagr": None, "spy": None, "hold": None, "dd": None, "spy_dd": None, "held": None, "from": None, "to": None,
+           "minutes": db.minutes(study), "days": None, "avg": None, "win": None, "edge": None}
+    T = [t["net_return"] for t in trades if t.get("net_return") is not None] if not position else []
+    if T:
+        out.update({"avg": _r(np.mean(T)), "win": _r(np.mean(np.array(T) > 0))})
     st, P = rule.get("stats") or {}, study.get("periods") or []
+    if published:
+        out.update({k: _r(st[s]) for k, s in (("avg", "mean"), ("win", "win"), ("edge", "edge")) if st.get(s) is not None})
     if published and st.get("cagr") is not None and st.get("spy_cagr") is not None:
         p = next((p for p in P if p.get("name") == "judged"), None) or (P[-1] if P else {})
         out.update({"cagr": _r(st["cagr"]), "spy": _r(st["spy_cagr"]), "hold": _r(st.get("hold_cagr")), "dd": _r(st.get("dd")), "held": _r(st.get("exposure")), "from": p.get("start"), "to": p.get("end"), "source": "study"})
@@ -133,8 +141,9 @@ def one(study: dict, rule: dict, trades: List[dict], position: Optional[list], c
     sp = span(study, trades, position)
     if not sp or spy is None:
         return out
-    base = spy[sp[0]:sp[1]]
-    if len(base) < 60:
+    base = spy[sp[0][:10]:sp[1][:10]]
+    out.update({"days": len(base), "from": sp[0][:10], "to": sp[1][:10]})
+    if len(base) < SHORT:                                   # a few weeks say nothing about a year
         return out
     lo, hi = base.index[0], base.index[-1]                  # SPY started in 1993: older years cannot be compared
     names = [s for s in study["symbols"] if any(t["symbol"] == s for t in trades)] if not position else study["symbols"][:1]
@@ -143,10 +152,20 @@ def one(study: dict, rule: dict, trades: List[dict], position: Optional[list], c
         c = closes(s)
         if c is None:
             return out                                      # half a basket is not the rule
+        if out["minutes"]:                                  # one row a day: a day's result is that of the trades sold that day
+            c = c.groupby(c.index.normalize()).last()
         c = c[lo:hi].dropna()
         if len(c) < 2:
             return out
-        r, h = sleeve(c, [t for t in trades if t["symbol"] == s], position, cost_of(study))
+        mine = [t for t in trades if t["symbol"] == s]
+        if out["minutes"]:
+            r, h = np.zeros(len(c)), np.zeros(len(c))
+            for t in mine:
+                i = int(c.index.searchsorted(pd.Timestamp((t.get("exit_date") or t["entry_date"])[:10])))
+                if i < len(c):
+                    r[i] += (1.0 if t.get("size") is None else t["size"]) * (t["net_return"] or 0.0)
+        else:
+            r, h = sleeve(c, mine, position, cost_of(study))
         got.append(pd.Series(r, c.index)); held.append(pd.Series(h, c.index)); hold.append(c.pct_change().fillna(0))
     if not got:
         return out
@@ -154,7 +173,7 @@ def one(study: dict, rule: dict, trades: List[dict], position: Optional[list], c
     def avg(x: List[pd.Series]) -> np.ndarray:
         return pd.concat(x, axis=1).reindex(base.index).fillna(0).mean(axis=1).to_numpy()
     g, b = np.maximum(avg(got), -1.0), base.pct_change().fillna(0).to_numpy()
-    out.update({"cagr": _r(_yearly(g)), "spy": _r(_yearly(b)), "hold": _r(_yearly(avg(hold))), "dd": _r(_drop(g)), "spy_dd": _r(_drop(b)), "held": _r(float(avg(held).mean())),
+    out.update({"cagr": _r(_yearly(g)), "spy": _r(_yearly(b)), "hold": _r(_yearly(avg(hold))), "dd": _r(_drop(g)), "spy_dd": _r(_drop(b)), "held": None if out["minutes"] else _r(float(avg(held).mean())),
                 "from": f"{lo:%Y-%m-%d}", "to": f"{hi:%Y-%m-%d}", "source": "chart"})
     return out
 
@@ -198,7 +217,7 @@ def rows() -> Dict[str, list]:
                 d = {}
             if d.get("at") != [VERSION, s["version"]]:
                 d = {"at": [VERSION, s["version"]], "rows": study_rows(s["id"])}
-                if any(r["cagr"] is not None for r in d["rows"]):       # without any price: try again next time
+                if any(r["cagr"] is not None or (r["days"] or SHORT) < SHORT for r in d["rows"]):       # without any price: try again next time
                     fp.parent.mkdir(parents=True, exist_ok=True)
                     fp.write_text(json.dumps(d, allow_nan=False), encoding="utf-8")
             said = {r["id"]: why(r) for r in db.study(s["id"])["rules"]}      # words, not prices: never from the saved file

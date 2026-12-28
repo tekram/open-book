@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from study_review import agent, config, db, prices, web
+from study_review import agent, config, db, prices, score, web
 from study_review.__main__ import main, waiting
 
 HOST = {"Host": "127.0.0.1:8791", "X-Study-Review": "1"}
@@ -319,3 +319,92 @@ def test_score_compares_a_rule_with_spy_over_the_same_days():
     w = score.why({"status": "judged", "verdict": "FAIL", "finding": "Did not pass: Sharpe 0.45 (0.70 needed); timing no better than chance (p 0.50, below 0.01 needed). Made 4.2% a year on the judged days; holding SPY made 14.3%."})
     assert w["short"] == "Could be luck. Too little return for its risk" and "Made 4.2%" not in w["full"]
     assert score.why({"status": "judged", "verdict": "FAIL", "finding": "TSLA: 42 trades, edge +0.1% (p 0.41). Your version."})["short"] == "Could be luck"
+
+
+# ---------------------------------------------------------------- intraday
+def minute_frame(days=3, seed=2, bars=39):
+    rng = np.random.default_rng(seed)
+    ix = pd.DatetimeIndex([d + pd.Timedelta(minutes=570 + 10 * i) for d in pd.bdate_range("2024-01-02", periods=days) for i in range(bars)])
+    c = 100 * np.cumprod(1 + rng.normal(0, .002, len(ix)))
+    o = c * (1 + rng.normal(0, .0005, len(ix)))
+    return pd.DataFrame({"open": o, "high": np.maximum(o, c) * 1.001, "low": np.minimum(o, c) * .999, "close": c, "volume": 100.0}, index=ix)
+
+
+def minute_study(monkeypatch, df, **k):
+    from study_review.backtest import Study
+    monkeypatch.setattr(prices, "intraday", lambda *a, **kw: df)
+    monkeypatch.setattr(prices, "daily", lambda *a, **kw: frame(100 + np.arange(1500) * .01))
+    monkeypatch.setattr(prices, "save_copy", lambda *a: None)
+    return Study("demo_min", "Demo", idea="x", symbols=["AAA"], start="2024-01-02", judge_from="2024-01-03", costs=0, timeframe="10m", **k)
+
+
+def test_intraday_trades_carry_a_time_and_end_with_the_day(home, monkeypatch):
+    df = minute_frame()
+    never = dict(buy_text="b", sell_text="s", stop_text="far away", stop=lambda b: b.close * .5)
+    r = minute_study(monkeypatch, df).rule("R1", "r", buy=lambda b: (b.index.hour == 10) & (b.index.minute == 0) & (b.close > 0), **never)
+    assert [(t["entry_date"], t["exit_date"], t["exit_why"]) for t in r["trades"]] == [(f"2024-01-0{d} 10:10", f"2024-01-0{d} 15:50", "end of the day") for d in (2, 3, 4)]
+    t = r["trades"][0]
+    assert t["entry_price"] == round(df.open["2024-01-02 10:10"], 4) and t["exit_price"] == round(df.close["2024-01-02 15:50"], 4) and t["days"] == 0
+    late = minute_study(monkeypatch, df).rule("R1", "r", buy=lambda b: (b.index.hour == 15) & (b.index.minute == 50) & (b.close > 0), **never)
+    assert late["trades"] == []                                 # a signal at the close would be bought tomorrow
+    kept = minute_study(monkeypatch, df, overnight=True).rule("R1", "r", buy=lambda b: (b.index.hour == 15) & (b.index.minute == 50) & (b.close > 0), max_days=3, **never)
+    assert kept["trades"][0]["entry_date"] == "2024-01-03 09:30"
+
+
+def test_intraday_growth_is_counted_in_days(home, monkeypatch):
+    df = minute_frame(days=200)
+    s = minute_study(monkeypatch, df)
+    r = s.rule("R1", "r", buy_text="b", sell_text="s", buy=lambda b: b.close < b.close.shift(4), sell=lambda b: b.close > b.close.shift(2))
+    made = np.prod([1 + t["net_return"] for t in r["trades"] if t["period"] == "judged"])
+    n = 199
+    assert r["stats"]["cagr"] == pytest.approx(made ** (252 / n) - 1, abs=2e-3)
+    assert r["stats"]["hold_cagr"] == pytest.approx((df.close.iloc[-1] / df.close["2024-01-02"].iloc[-1]) ** (252 / n) - 1, abs=1e-3)
+    s.judge_all()
+    assert r["verdict"] == "FAIL"
+
+
+def test_intraday_on_spy_is_compared_with_daily_spy_and_short_tests_claim_no_year(home, monkeypatch):
+    from study_review.backtest import Study
+    day = frame(np.linspace(100, 160, 1500))
+    monkeypatch.setattr(prices, "save_copy", lambda *a: None)
+    monkeypatch.setattr(prices, "daily", lambda *a, **kw: day)
+    rule = dict(buy_text="b", sell_text="s", buy=lambda b: b.close < b.close.shift(4), sell=lambda b: b.close > b.close.shift(2))
+    for days in (200, 20):
+        monkeypatch.setattr(prices, "intraday", lambda *a, **kw: minute_frame(days=days))
+        s = Study("spy_min", "x", idea="x", symbols=["SPY"], start="2024-01-02", judge_from="2024-01-03", timeframe="10m")
+        r = s.rule("R1", "r", **rule)
+        s.judge_all()
+        if days == 200:
+            assert r["stats"]["spy_cagr"] > 0.01
+        else:
+            assert r["stats"]["cagr"] is None and r["verdict"] == "FAIL" and "only 19 judged days" in r["finding"] and "a year" not in r["finding"]
+            assert score.why(r)["short"].startswith("Too few days")
+
+
+def test_intraday_study_on_the_page(home, monkeypatch):
+    df = minute_frame()
+    monkeypatch.setattr(prices, "intraday", lambda *a, **kw: df)
+    trade = dict(symbol="AAA", entry_date="2024-01-02 10:10", exit_date="2024-01-02 11:00", entry_price=100, exit_price=101, net_return=.01, side="long")
+    st = dict(id="mins", title="M", symbols=["AAA"], timeframe="10m", chart_lines=["VWAP"], periods=[dict(name="development", start="2024-01-02", end="2024-01-04")])
+    doc = lambda t, **k: {"format": db.FORMAT, "study": {**st, **k}, "rules": [dict(id="R1", name="r", trades=t)]}
+    with db.connect() as con:
+        with pytest.raises(ValueError, match="New York start time"):
+            db.import_doc(con, doc([{**trade, "entry_date": "2024-01-02"}]))
+        with pytest.raises(ValueError, match="should look like 2026-01-05"):
+            db.import_doc(con, doc([trade], timeframe="1d"))
+        db.import_doc(con, doc([trade, {**trade, "entry_date": "2024-01-02 13:00", "exit_date": "2024-01-02 13:00"}]))      # two buys on one day
+    b = web.bars(db.study("mins"), "AAA")
+    assert b["dates"][:2] == ["2024-01-02 09:30", "2024-01-02 09:40"] and b["dates"][-1] == "2024-01-04 15:50"
+    v = b["lines"]["VWAP"][0]
+    day2 = df.loc["2024-01-03"].iloc[0]
+    assert v[39] == pytest.approx((day2.high + day2.low + day2.close) / 3, rel=1e-4)      # starts again each morning
+    row = score.study_rows("mins")[0]
+    assert (row["minutes"], row["cagr"], row["avg"], row["win"]) == (10, None, .01, 1.0)      # three days: no yearly number
+
+
+def test_minute_bars_are_built_from_the_open(home):
+    ix = pd.date_range("2024-01-02 09:00", "2024-01-02 16:25", freq="5min", tz="America/New_York")
+    raw = pd.DataFrame({"open": 1.0, "high": 2.0, "low": .5, "close": 1.5, "volume": 10.0}, index=ix)
+    ten, hour = prices.to_bars(raw, 10), prices.to_bars(raw, 60)
+    assert (len(ten), f"{ten.index[0]:%H:%M}", f"{ten.index[-1]:%H:%M}", ten.volume.iloc[0]) == (39, "09:30", "15:50", 20)
+    assert (len(hour), f"{hour.index[-1]:%H:%M}", hour.volume.iloc[-1]) == (7, "15:30", 60)

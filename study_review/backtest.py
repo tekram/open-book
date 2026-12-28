@@ -6,6 +6,9 @@
            buy=lambda b: b.close < ema(b.close, 10) * (1 - 1.6 * adr(b)), sell=lambda b: b.close >= ema(b.close, 10))
     s.save()
 
+Intraday: Study(..., timeframe="10m") reads 10-minute bars (5m, 15m, 30m, 1h work too). The rules then see one row a bar, a signal at
+a bar's close fills at the next bar's open, and every trade is sold by the end of the day unless overnight=True.
+
 What it fixes in place, so every study is judged the same way:
 - a signal uses the day's close; the buy or sell happens at the NEXT day's open (fill="close" buys at that same close, which is optimistic)
 - every rule is recomputed on shortened price tables; if a past signal changes, it used future prices and the study stops
@@ -61,9 +64,18 @@ def bands(x: pd.Series, n: int = 20, k: float = 2.0):
     return m - k * s, m, m + k * s
 
 
+def vwap(b: pd.DataFrame) -> pd.Series:
+    """Average price paid since the open, weighted by volume. Intraday bars only."""
+    from .web import vwap as f
+    return f(b)
+
+
 def crossed_above(a: pd.Series, b) -> pd.Series:
     b = b if isinstance(b, pd.Series) else pd.Series(b, a.index)
     return (a > b) & (a.shift() <= b.shift())
+
+
+SHORT = 60          # judged days an intraday rule needs before it can pass or get a yearly number
 
 
 def _r(x, n=4):
@@ -76,7 +88,12 @@ def _sharpe(x: np.ndarray) -> float:
 
 class Study:
     def __init__(self, id: str, title: str, *, idea: str, symbols: Sequence[str], start: str, judge_from: str, end: Optional[str] = None,
-                 costs: float = 0.10, adjust: str = "total", chart_lines: Sequence[str] = (), adr_days: Optional[int] = None, max_warmup: int = 250):
+                 costs: float = 0.10, adjust: str = "total", chart_lines: Sequence[str] = (), adr_days: Optional[int] = None, max_warmup: int = 250,
+                 timeframe: str = "1d", overnight: bool = False):
+        self.minutes = db.minutes({"timeframe": timeframe})
+        if self.minutes is None and timeframe != "1d":
+            raise ValueError("timeframe is '1d' for daily bars, or bars such as '10m' or '1h'")
+        self.flat = bool(self.minutes) and not overnight        # every trade is sold by the end of its day
         if not re.fullmatch(r"[a-z0-9_]{3,60}", id):
             raise ValueError("a study id is 3 to 60 small letters, digits and underscores")
         if not start < judge_from:
@@ -84,8 +101,11 @@ class Study:
         self.id, self.symbols, self.start, self.judge, self.cost, self.adjust = id, list(dict.fromkeys(symbols)), start, judge_from, costs / 100, adjust
         self.bars: Dict[str, pd.DataFrame] = {}
         for s in self.symbols:
-            b = prices.daily(s, adjust, end=end)[prices.COLS].astype(float)
+            b = (prices.intraday(s, self.minutes, end=end) if self.minutes else prices.daily(s, adjust, end=end))[prices.COLS].astype(float)
             b.index = pd.DatetimeIndex(b.index)
+            now = pd.Timestamp.now("America/New_York").tz_localize(None)
+            if self.minutes and now < now.normalize() + pd.Timedelta(hours=16):
+                b = b[b.index < now.normalize()]                # a day that is still going on is not a day yet
             i = int(b.index.searchsorted(pd.Timestamp(start)))
             self.bars[s] = b.iloc[max(0, i - max_warmup):]
         last = max(b.index[-1] for b in self.bars.values())
@@ -93,8 +113,8 @@ class Study:
             raise ValueError(f"judge_from is after the last price ({last:%Y-%m-%d})")
         jd = min(d for b in self.bars.values() for d in b.index if d >= pd.Timestamp(judge_from))
         bd = max((d for b in self.bars.values() for d in b.index if d < jd), default=jd)
-        self.doc = dict(id=id, title=title, idea=idea, date=f"{pd.Timestamp.now():%Y-%m-%d}", symbols=self.symbols, timeframe="1d", price_adjust=adjust,
-                        price_source=prices.SOURCES[prices.source()]["label"], chart_lines=list(chart_lines), costs=f"{costs:g}% a round trip", fills="signal at the close, filled at the next day's open",
+        self.doc = dict(id=id, title=title, idea=idea, date=f"{pd.Timestamp.now():%Y-%m-%d}", symbols=self.symbols, timeframe=timeframe, price_adjust="split" if self.minutes else adjust,
+                        price_source=prices.SOURCES[prices.source()]["label"], chart_lines=list(chart_lines), costs=f"{costs:g}% a round trip", fills="signal at the close, filled at the next day's open" if not self.minutes else "signal at a bar's close, filled at the next bar's open" + (", sold by the end of the day" if self.flat else ""),
                         periods=[dict(name="build", start=start, end=f"{bd:%Y-%m-%d}", note="used to choose rules"), dict(name="judged", start=f"{jd:%Y-%m-%d}", end=f"{last:%Y-%m-%d}", note="never looked at while choosing")])
         self.doc["last_close"] = {s: [f"{b.index[-1]:%Y-%m-%d}", _r(b.close.iloc[-1])] for s, b in self.bars.items()}
         if adr_days:
@@ -104,11 +124,31 @@ class Study:
         self.std = standard.load()
         self.spy = None
         try:
-            c = self.bars["SPY"].close if "SPY" in self.bars else prices.daily("SPY", adjust, end=end).close.astype(float)
+            c = self.bars["SPY"].close if "SPY" in self.bars and not self.minutes else prices.daily("SPY", adjust, end=end).close.astype(float)
             c.index = pd.DatetimeIndex(c.index)
             self.spy = c.pct_change()
         except Exception as ex:  # noqa: BLE001  a price source without SPY: say so in the verdict
             self.spy_error = f"{type(ex).__name__}: {str(ex)[:120]}"
+
+    def _at(self, ts) -> str:
+        return f"{ts:%Y-%m-%d %H:%M}" if self.minutes else f"{ts:%Y-%m-%d}"
+
+    def _daily(self, x: pd.Series) -> pd.Series:
+        """Bar by bar returns -> one a day."""
+        return (1 + x).groupby(x.index.normalize()).prod() - 1 if self.minutes else x
+
+    def _clock(self, b: pd.DataFrame, fill: str) -> pd.Series:
+        """What holding for one bar earns, on the same clock as the fills."""
+        if fill != "open":
+            return b.close.pct_change()
+        nxt = b.open.shift(-1)
+        return (nxt.where(~self._last(b), b.close) if self.flat else nxt) / b.open - 1
+
+    @staticmethod
+    def _last(b: pd.DataFrame) -> pd.Series:
+        """True on the last bar of each day."""
+        d = pd.Series(b.index.normalize(), b.index)
+        return d != d.shift(-1)
 
     def _no_peeking(self, name: str, fns: dict) -> None:
         """A signal on day t must be the same when the prices after t do not exist yet."""
@@ -135,9 +175,10 @@ class Study:
         vals = {k: (v(b) if callable(v) else v).to_numpy() for k, v in (values or {}).items()}
         at = lambda i: {k: _r(v[i], 3) for k, v in vals.items()}  # noqa: E731
         drawn = {k: f(b).to_numpy(float) for k, f in (marks or {}).items()}
+        last, sess = self._last(b).to_numpy(), pd.factorize(b.index.normalize())[0]
         day, held, trades, i = np.zeros(n), np.zeros(n), [], first
         while i < n:
-            if not B[i] or (fill == "open" and i + 1 >= n):
+            if not B[i] or (fill == "open" and i + 1 >= n) or (self.flat and last[i]):
                 i += 1
                 continue
             e = i if fill == "close" else i + 1
@@ -148,9 +189,12 @@ class Study:
                 if st is not None and (j > e or fill == "open") and l[j] <= st:
                     x, out, how, why = j, min(st, o[j]), "stop", "stop hit" + (" (opened below it)" if o[j] < st else "")
                     break
+                if self.flat and last[j]:
+                    x, out, how, why = j, c[j], "time", "end of the day"
+                    break
                 due = S[j] and j > i
                 if due or (max_days and j - e + 1 >= max_days):
-                    why, how = (None, "signal") if due else (f"{max_days} trading days are up", "time")
+                    why, how = (None, "signal") if due else (f"{max_days} {'bars' if self.minutes else 'trading days'} are up", "time")
                     if fill == "close":
                         x, out = j, c[j]
                     elif j + 1 < n:
@@ -166,16 +210,16 @@ class Study:
                 mark = p
             # days counted for the luck test, on the same clock as the fills: open to open, or close to close
             if fill == "open":
-                held[e:x if how in ("signal", "time") else x + 1] = 1.0
+                held[e:x if how in ("signal", "time") and why != "end of the day" else x + 1] = 1.0
             else:
                 held[e + 1:x + 1] = 1.0
             day[e] -= self.cost / 2
             day[x] -= self.cost / 2 if done else 0
             inside_l, inside_h = l[e:x] if e < x else l[:0], h[e:x] if e < x else h[:0]
             lo, hi = min([px, out, *inside_l]), max([px, out, *inside_h])
-            trades.append(dict(entry_date=f"{b.index[e]:%Y-%m-%d}", entry_price=_r(px), entry_values=at(i), stop_price=_r(st) if st else None, size=1.0, side="long",
-                               exit_date=f"{b.index[x]:%Y-%m-%d}" if done else None, exit_price=_r(out), exit_kind=how, exit_why=why, exit_values=at(max(e, x - 1) if how == "signal" and fill == "open" else x),
-                               net_return=_r(out / px - 1 - (self.cost if done else self.cost / 2), 5), worst_dip=_r(lo / px - 1), best_gain=_r(hi / px - 1), days=int(x - e),
+            trades.append(dict(entry_date=self._at(b.index[e]), entry_price=_r(px), entry_values=at(i), stop_price=_r(st) if st else None, size=1.0, side="long",
+                               exit_date=self._at(b.index[x]) if done else None, exit_price=_r(out), exit_kind=how, exit_why=why, exit_values=at(max(e, x - 1) if how == "signal" and fill == "open" else x),
+                               net_return=_r(out / px - 1 - (self.cost if done else self.cost / 2), 5), worst_dip=_r(lo / px - 1), best_gain=_r(hi / px - 1), days=int(sess[x] - sess[e]),
                                period="judged" if b.index[e] >= pd.Timestamp(self.judge) else "build"))
             if drawn:
                 trades[-1]["marks"] = [[k, _r(v[i])] for k, v in drawn.items() if np.isfinite(v[i])]
@@ -193,6 +237,7 @@ class Study:
         marks: {"Support": function -> price} lines drawn on the chart when a trade is open, read on the signal day.
         filter_text: what the whole market must do before the rule buys ("QQQ above its rising 21 EMA"). It only describes: the condition itself belongs in buy.
         explore=True: shown on the page but never judged (rules you only looked at).
+        max_days counts bars in an intraday study.
         paper_from="YYYY-MM-DD": from that day on the rule also runs as a paper test, on prices that did not exist when it was frozen."""
         if fill not in ("open", "close"):
             raise ValueError("fill is 'open' or 'close'")
@@ -211,7 +256,9 @@ class Study:
             trades += t
             j = b.index >= pd.Timestamp(self.judge)
             days.append(pd.Series(d[j], b.index[j])); holds.append(pd.Series(h[j], b.index[j])); base.append(b.close.pct_change()[j].fillna(0))
-            clock.append((b.open.shift(-1) / b.open - 1 if fill == "open" else b.close.pct_change())[j].fillna(0))
+            clock.append(self._clock(b, fill)[j].fillna(0))
+        days, base = [self._daily(x) for x in days], [self._daily(x) for x in base]
+        step = 1 if not self.minutes else -(-390 // self.minutes)       # the luck test moves the holding pattern by whole days
         D, H, R, K = (pd.concat(x, axis=1).fillna(0).to_numpy() for x in (days, holds, base, clock))
         K = K - K.mean(axis=0)
         got, hold = D.mean(axis=1), R.mean(axis=1)
@@ -228,11 +275,13 @@ class Study:
             days_ = pd.concat(days, axis=1).index
             spy = None if self.spy is None or self.spy.index[-1] < days_[-1] or self.spy.index[0] >= days_[0] else self.spy.reindex(days_).fillna(0).to_numpy()
             rng, k = np.random.default_rng(7), 2000
-            sh = np.array([float((np.roll(H, int(g), axis=0) * K).mean()) for g in rng.integers(20, max(21, n - 20), k)]) if n > 60 else np.array([edge])
+            sh = np.array([float((np.roll(H, int(g) * step, axis=0) * K).mean()) for g in rng.integers(20, max(21, n - 20), k)]) if n > 60 else np.array([edge])
             r["stats"] = dict(n=len(T), mean=_r(np.mean(T), 5) if T else None, win=_r(np.mean(np.array(T) > 0)) if T else None, cagr=_r(max(q[-1], 1e-9) ** (252 / n) - 1), sharpe=_r(_sharpe(got), 3),
                               dd=_r(float((q / np.maximum.accumulate(np.maximum(q, 1)) - 1).min())), exposure=_r(ex), matched_cagr=_r(float(np.prod(1 + ex * hold)) ** (252 / n) - 1),
                               p=_r((1 + int((sh >= edge).sum())) / (1 + len(sh))), hold_sharpe=_r(_sharpe(hold), 3), hold_cagr=_r(float(np.prod(1 + hold)) ** (252 / n) - 1),
                               spy_sharpe=None if spy is None else _r(_sharpe(spy), 3), spy_cagr=None if spy is None else _r(float(np.prod(1 + spy)) ** (252 / n) - 1))
+            if self.minutes and n < SHORT:                              # a few weeks of minute bars: count trades, claim nothing about a year
+                r["stats"].update({k: None for k in ("cagr", "sharpe", "matched_cagr", "hold_sharpe", "hold_cagr", "spy_sharpe", "spy_cagr", "p")}, judged_days=n)
         if paper_from:
             self._paper[id] = self._forward(paper_from, r, buy, sell, stop, max_days, fill)
         self.rules.append(r)
@@ -244,7 +293,7 @@ class Study:
         for s, b in self.bars.items():
             t, d, _ = self._one(b, lambda x: buy(x).fillna(False).astype(bool) & (x.index >= day0), sell, stop, max_days, fill, None)
             trades += t
-            days.append(pd.Series(d, b.index)[b.index >= day0])
+            days.append(self._daily(pd.Series(d, b.index)[b.index >= day0]))
         got = pd.concat(days, axis=1).fillna(0).mean(axis=1)
         spy = None if self.spy is None or not len(got) or self.spy.index[-1] < got.index[-1] else self.spy.reindex(got.index).fillna(0)
         done = [t["net_return"] for t in trades if t["exit_date"]]
@@ -285,7 +334,7 @@ class Study:
     @staticmethod
     def _mark(r: dict, until: str) -> str:
         """Fingerprint of a version: its symbols and dates of every trade finished by `until`. New prices do not change it; a changed rule does."""
-        t = sorted((x["symbol"], x["entry_date"], x["exit_date"]) for x in r["trades"] if x["exit_date"] and x["exit_date"] <= until)
+        t = sorted((x["symbol"], x["entry_date"], x["exit_date"]) for x in r["trades"] if x["exit_date"] and x["exit_date"][:10] <= until)
         return hashlib.sha256(json.dumps(t).encode()).hexdigest()[:16]
 
     def _count_tries(self, fp) -> None:
@@ -319,6 +368,10 @@ class Study:
             return out + ([f"{s['cagr']:.1%} a year against {s[who + '_cagr']:.1%} for {label}"] if how in ("return", "both") and s["cagr"] <= s[who + "_cagr"] else [])
         for r in J:
             s = r["stats"]
+            if s.get("judged_days"):
+                r["verdict"] = "FAIL"
+                r["finding"] = f"Did not pass: only {s['judged_days']} judged days ({SHORT} needed)" + (f"; only {s['n']} trades ({S['min_trades']} needed)" if s["n"] < S["min_trades"] else "") + "." + (f" Average trade {s['mean']:+.2%} after costs." if s["mean"] is not None else "")
+                continue
             fails = [t for bad, t in ((s["n"] < S["min_trades"], f"only {s['n']} trades ({S['min_trades']} needed)"), (s["sharpe"] < S["min_sharpe"], f"Sharpe {s['sharpe']:.2f} ({S['min_sharpe']:.2f} needed)"),
                                       (s["p"] >= bar, f"timing no better than chance (p {s['p']:.4f}, below {bar:.4f} needed" + (f" after {n_tries} versions)" if n_tries > 1 else ")")),
                                       (S["max_drop"] and -s["dd"] > S["max_drop"], f"fell {-s['dd']:.0%} from its high ({S['max_drop']:.0%} allowed)")) if bad]
