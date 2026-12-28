@@ -48,12 +48,24 @@ If a rule buys only when the whole market is in some state (SPY or QQQ over an a
 - PASS means it met the bars once. LEAD means it met them on days that had been seen before. Do not call it a strategy to trade, and do not give advice.
 - Report only what you ran.
 
+## Paper tests
+
+A backtest looks back. A paper test keeps a frozen rule running on days that did not exist when it was frozen. When the owner asks for one:
+
+1. Add `paper_from="YYYY-MM-DD"` to that rule in `study.py`, with a day after the last price, and run the script. `Study` refuses an earlier day.
+2. The study's folder now holds `paper_tests.json`, and the test is on the Paper tests page. Only trades whose buy signal came on or after that day count.
+3. The numbers move when the script runs again: `python -m study_review paper` does that for every study with a paper test. Tell the owner to run it once a day after the close, or to schedule it. Do not schedule anything yourself.
+
+Never change the rule, its stocks or `paper_from` after the start; the page then says "Rule or prices changed". A new version is a new rule id with its own start. Do not set a fixed `end` in such a study. Never edit `paper_tests.json` by hand, and never remove a losing test.
+
+A test made with another tool can be shown too: write the same file yourself, `{"format": "paper-tests/1", "tests": [...]}`. Each test: `name`, `note` (a few words), `url` (`#/study/rule` or https), `since`, `updated` (YYYY-MM-DD), `status` (`waiting`, `running`, `ready`, `passed`, `failed`, `stopped`), `status_label` (what the page shows), `closed`, `need` (trades needed for a verdict), `open`, and as fractions, 0.05 = 5%: `ret` (the account), `bench` (holding SPY on the same days, or name another one in `bench_name`), `won`, `avg` (average finished trade), `lead` (average trade minus a fair comparison). Leave out what you do not know; never fill in a guess. The Set up page can also read this list from an https address.
+
 ## The export format
 
 `review_export.json` holds `{"format": "study-review/1", "study": {...}, "rules": [...]}`.
 
 - study: `id`, `title`, `date`, `idea`, `verdict`, `symbols`, `price_adjust` (`total` or `split`), `costs`, `fills`, `chart_lines`, `adr_days`, `periods` (list of `name`, `start`, `end`, `note`), `criteria` (list of `[word, meaning]`: how the verdicts were decided, shown above the list of rules; `Study` needs none, its standard is shown).
-- rule: `id`, `name`, `status` (`judged` or `exploration`), `verdict`, `finding`, `buy_text`, `sell_text`, `stop_text`, `filter_text`, `stats`, `missed` (short list of the bars a judged rule missed), `levels`, `trades`, and `position` for a rule that scales in and out (`[[date, share held], ...]`).
+- rule: `id`, `name`, `status` (`judged` or `exploration`), `verdict`, `finding`, `buy_text`, `sell_text`, `stop_text`, `filter_text`, `stats`, `missed` (short list of the bars a judged rule missed), `levels` (a buy level of `[10, "own"]` draws the moving level from the study's `chart_zones`), `trades`, and `position` for a rule that scales in and out (`[[date, share held], ...]`).
 - trade: `symbol`, `entry_date`, `entry_price`, `entry_why`, `entry_values`, `stop_price`, `size`, `side` (`long`, `short`, `trim`), `exit_date` (null while open), `exit_price`, `exit_kind` (`signal`, `stop`, `time`, `open`), `exit_why`, `exit_values`, `marks` (price lines to draw, `[[name, price], ...]`), `net_return` (after costs, 0.05 = 5%), `worst_dip`, `best_gain`, `days`, `period`.
 
 One rule can have only one trade per stock and buy date.

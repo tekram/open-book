@@ -50,6 +50,7 @@ th.r,td.r{text-align:right}td.wrap{white-space:normal;min-width:200px}tbody tr{c
 .home{max-width:1480px;margin:0 auto;padding:44px 24px 80px;display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:36px;align-items:start}
 .home.one{grid-template-columns:minmax(0,1fr);max-width:1120px}.home.ideas{grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr);max-width:1200px}
 .home h1{margin-bottom:10px}.home .lead{color:var(--mute);font-size:17px;line-height:1.5;max-width:62ch;margin-bottom:12px}.home .pre{margin:0 0 18px}.fine{color:var(--mute);font-size:13px;padding:8px 24px 20px}
+.papers{box-shadow:var(--lift);overflow-x:auto;margin:10px 0 26px}.papers td{vertical-align:top}
 .studies{margin-top:18px;box-shadow:var(--lift);overflow-x:auto}.studies tbody tr:last-child td{border-bottom:0}.studies th:first-child,.studies td:first-child{padding-left:20px}.studies th:last-child,.studies td:last-child{padding-right:20px}
 .studies td{vertical-align:top;padding:16px 10px}.studies th{padding:12px 10px}.studies td:first-child{min-width:290px;width:44%}.studies td.wrap:not(:first-child){min-width:180px}
 .studies a{font-size:16px;letter-spacing:-.006em;color:var(--ink);text-decoration:none}.studies tr:hover a{color:var(--buy)}

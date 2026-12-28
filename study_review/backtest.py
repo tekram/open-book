@@ -100,6 +100,7 @@ class Study:
         if adr_days:
             self.doc["adr_days"] = adr_days
         self.rules: List[dict] = []
+        self._paper: Dict[str, dict] = {}
         self.std = standard.load()
         self.spy = None
         try:
@@ -186,12 +187,13 @@ class Study:
         return trades, day, held
 
     def rule(self, id: str, name: str, *, buy_text: str, sell_text: str, buy: Callable, sell: Optional[Callable] = None, stop: Optional[Callable] = None,
-             stop_text: str = "none", filter_text: str = "none", max_days: Optional[int] = None, fill: str = "open", values: Optional[dict] = None, levels: Optional[dict] = None, marks: Optional[dict] = None, explore: bool = False) -> dict:
+             stop_text: str = "none", filter_text: str = "none", max_days: Optional[int] = None, fill: str = "open", values: Optional[dict] = None, levels: Optional[dict] = None, marks: Optional[dict] = None, explore: bool = False, paper_from: Optional[str] = None) -> dict:
         """buy / sell: function of the price table -> True on signal days. stop: function -> stop price on each day (read on the signal day).
         values: {"label": function} numbers to show with each trade. levels: {"buy": [[10, -1.6]], "sell": [[10, 0]]} draws an ADR band around that EMA.
         marks: {"Support": function -> price} lines drawn on the chart when a trade is open, read on the signal day.
         filter_text: what the whole market must do before the rule buys ("QQQ above its rising 21 EMA"). It only describes: the condition itself belongs in buy.
-        explore=True: shown on the page but never judged (rules you only looked at)."""
+        explore=True: shown on the page but never judged (rules you only looked at).
+        paper_from="YYYY-MM-DD": from that day on the rule also runs as a paper test, on prices that did not exist when it was frozen."""
         if fill not in ("open", "close"):
             raise ValueError("fill is 'open' or 'close'")
         if sell is None and stop is None and not max_days:
@@ -231,8 +233,54 @@ class Study:
                               dd=_r(float((q / np.maximum.accumulate(np.maximum(q, 1)) - 1).min())), exposure=_r(ex), matched_cagr=_r(float(np.prod(1 + ex * hold)) ** (252 / n) - 1),
                               p=_r((1 + int((sh >= edge).sum())) / (1 + len(sh))), hold_sharpe=_r(_sharpe(hold), 3), hold_cagr=_r(float(np.prod(1 + hold)) ** (252 / n) - 1),
                               spy_sharpe=None if spy is None else _r(_sharpe(spy), 3), spy_cagr=None if spy is None else _r(float(np.prod(1 + spy)) ** (252 / n) - 1))
+        if paper_from:
+            self._paper[id] = self._forward(paper_from, r, buy, sell, stop, max_days, fill)
         self.rules.append(r)
         return r
+
+    def _forward(self, since, r, buy, sell, stop, max_days, fill) -> dict:
+        """The rule again, but with no buy signal before `since`: trades and account of the paper test alone."""
+        day0, trades, days = pd.Timestamp(since), [], []
+        for s, b in self.bars.items():
+            t, d, _ = self._one(b, lambda x: buy(x).fillna(False).astype(bool) & (x.index >= day0), sell, stop, max_days, fill, None)
+            trades += t
+            days.append(pd.Series(d, b.index)[b.index >= day0])
+        got = pd.concat(days, axis=1).fillna(0).mean(axis=1)
+        spy = None if self.spy is None or not len(got) or self.spy.index[-1] < got.index[-1] else self.spy.reindex(got.index).fillna(0)
+        done = [t["net_return"] for t in trades if t["exit_date"]]
+        n_open = len(trades) - len(done)
+        return dict(name=r["name"], url=f"#/{self.id}/{r['id']}", note=self.doc["title"], since=f"{day0:%Y-%m-%d}", updated=max(f"{b.index[-1]:%Y-%m-%d}" for b in self.bars.values()),
+                    ret=_r((1 + got).prod() - 1) if len(got) else None, bench=None if spy is None else _r((1 + spy).prod() - 1), bench_name="SPY",
+                    closed=len(done), need=self.std["min_trades"], open=n_open, won=_r(np.mean(np.array(done) > 0)) if done else None, avg=_r(np.mean(done), 5) if done else None, rule=r["id"])
+
+    def _save_paper(self, fp) -> None:
+        """A paper test starts on days nobody has seen, and its rule may not change afterwards."""
+        if not self._paper and not fp.exists():
+            return
+        try:
+            old = {t["rule"]: t for t in json.loads(fp.read_text(encoding="utf-8"))["tests"]} if fp.exists() else {}
+        except (ValueError, KeyError, TypeError) as ex:
+            raise ValueError(f"{fp} is damaged, so the paper tests cannot go on: {ex}") from ex
+        last, rules, out = max(b.index[-1] for b in self.bars.values()), {r["id"]: r for r in self.rules}, []
+        for rid, t in self._paper.items():
+            was = old.get(rid)
+            if was is None:
+                if pd.Timestamp(t["since"]) <= last:
+                    raise ValueError(f"{rid}: a paper test starts on days nobody has seen. The last price is from {last:%Y-%m-%d}, so paper_from must be later")
+                t["frozen"] = dict(until=f"{last:%Y-%m-%d}", mark=self._mark(rules[rid], f"{last:%Y-%m-%d}"), symbols=self.symbols)
+            else:
+                if was["since"] != t["since"]:
+                    raise ValueError(f"{rid}: this paper test began on {was['since']}. Do not move it; give a new rule its own id")
+                t["frozen"] = was["frozen"]
+            z = t["frozen"]
+            changed = bool(was) and (z["symbols"] != self.symbols or self._mark(rules[rid], z["until"]) != z["mark"])       # clears again when the frozen rule is back
+            t["status"], t["status_label"] = (("changed", "Rule or prices changed") if changed else ("waiting", "No trade yet") if not t["closed"] and not t["open"]
+                                              else ("ready", "Ready to judge") if t["closed"] >= t["need"] else ("running", "Running"))
+            out.append(t)
+        out += [{**t, "status": "stopped", "status_label": "Stopped"} for rid, t in old.items() if rid not in self._paper]        # never dropped in silence
+        tmp = fp.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(format="paper-tests/1", tests=out), indent=1, allow_nan=False), encoding="utf-8")
+        tmp.replace(fp)
 
     @staticmethod
     def _mark(r: dict, until: str) -> str:
@@ -295,6 +343,8 @@ class Study:
             raise ValueError("no rules to save")
         fp = (db.studies_dir() / self.id if folder is None else folder)
         self._count_tries(fp / "tries.json")
+        fp.mkdir(parents=True, exist_ok=True)
+        self._save_paper(fp / "paper_tests.json")
         self.judge_all()
         for s, b in self.bars.items():
             prices.save_copy(self.id, s, b)

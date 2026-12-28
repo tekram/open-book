@@ -9,6 +9,7 @@ idea "text"              add an idea to test, as if typed on the page
 watch                    print each new note, one line each (for a coding session that is already open)
 import                   load new or changed review_export.json files now
 remove STUDY             take a study off the page, once its folder is deleted (notes are kept)
+paper                    bring your own paper tests up to date (run it once a day, after the market closes)
 example                  build the example study with your own price source
 """
 import argparse
@@ -78,7 +79,7 @@ def watch() -> None:
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog=f"python -m {__package__}", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd")
-    for c in ("watch", "waiting", "import", "example"):
+    for c in ("watch", "waiting", "import", "example", "paper"):
         sub.add_parser(c)
     r = sub.add_parser("reply")
     r.add_argument("id", type=int)
@@ -126,6 +127,10 @@ def main(argv=None) -> None:
         print(db.remove(a.study))
     elif a.cmd == "idea":
         print("saved as", db.add_note(db.IDEAS, "idea", rule_id=f"i{int(time.time() * 1000):x}", text=a.text))
+    elif a.cmd == "paper":
+        from .paper import rerun
+        print("\n".join(rerun()) or "no paper tests with a study.py")
+        db.scan()
     elif a.cmd == "example":
         from .example import build
         build()

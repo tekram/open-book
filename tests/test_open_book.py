@@ -236,3 +236,65 @@ def test_rule_records_its_market_filter(home, monkeypatch):
     s, k = study(monkeypatch, df), dict(buy_text="b", sell_text="s", buy=lambda b: b.close == 9, sell=lambda b: b.close == 12)
     assert s.rule("R1", "plain", **k)["filter_text"] == "none"
     assert s.rule("R2", "filtered", filter_text="SPY above its 50-day average", **k)["filter_text"] == "SPY above its 50-day average"
+
+
+# ---------------------------------------------------------------- paper tests
+def paper_study(monkeypatch, tmp_path, df, buy=None, since="2024-06-03", rid="P1"):
+    monkeypatch.setattr(db, "studies_dir", lambda: tmp_path / "studies")
+    s = study(monkeypatch, df)
+    s.rule(rid, "Every tenth day", buy_text="x", sell_text="y", buy=buy or (lambda b: pd.Series(b.index.day % 10 == 3, b.index)), max_days=2, paper_from=since)
+    s.save()
+    return json.loads((tmp_path / "studies" / "demo_bt" / "paper_tests.json").read_text(encoding="utf-8"))["tests"]
+
+
+def test_paper_test_starts_in_the_future_and_counts_only_new_trades(home, monkeypatch):
+    ix = pd.bdate_range("2024-01-02", "2024-07-31")
+    df = frame([100 + i * .5 for i in range(len(ix))])
+    df.index = ix
+    with pytest.raises(ValueError, match="days nobody has seen"):
+        paper_study(monkeypatch, home, df)
+    t = paper_study(monkeypatch, home, df[:"2024-05-31"])[0]
+    assert (t["status"], t["closed"], t["open"], t["ret"]) == ("waiting", 0, 0, None)
+    t = paper_study(monkeypatch, home, df)[0]                  # buys signalled on 3, 13, 3 (a Wednesday), 23 ... from June on
+    n = sum(d.day % 10 == 3 for d in df["2024-06-03":].index)
+    assert t["status"] == "running" and t["closed"] + t["open"] == n and t["avg"] > 0 and t["ret"] > 0
+    with pytest.raises(ValueError, match="began on 2024-06-03"):
+        paper_study(monkeypatch, home, df, since="2024-07-01")
+    t = paper_study(monkeypatch, home, df, buy=lambda b: pd.Series(b.index.day % 10 == 4, b.index))[0]
+    assert t["status"] == "changed"
+    a, b = paper_study(monkeypatch, home, df[:"2024-05-31"], rid="P2")
+    assert (a["rule"], b["rule"], b["status"]) == ("P2", "P1", "stopped")        # a dropped test stays in the list
+
+
+def test_paper_page_reads_files_and_an_address(home, monkeypatch):
+    from study_review import paper
+    monkeypatch.setattr(db, "studies_dir", lambda: home / "studies")
+    (home / "studies" / "a").mkdir(parents=True)
+    (home / "studies" / "b").mkdir()
+    (home / "studies" / "a" / "paper_tests.json").write_text(json.dumps({"format": paper.FORMAT, "tests": [
+        {"name": "Old", "updated": "2020-01-01", "status": "running", "url": "javascript:alert(1)", "ret": "x", "won": True, "avg": .01}]}), encoding="utf-8")
+    (home / "studies" / "b" / "paper_tests.json").write_text("{", encoding="utf-8")
+    d = json.loads(web.handle("GET", "/api/studies/paper", HOST)[0])
+    assert d["tests"][0]["status"] == "silent" and d["tests"][0]["url"] is None and d["tests"][0]["ret"] is None and d["tests"][0]["won"] is None and d["tests"][0]["avg"] == .01
+    assert len(d["errors"]) == 1 and d["errors"][0].startswith("b/")
+    assert web.handle("POST", "/api/studies/setup", HOST, json.dumps({"do": "save", "paper_url": "http://example.com/x"}).encode())[2] == 400
+    config.save(paper_url="https://example.com/api/list")
+    monkeypatch.setattr(paper, "_FEED", {})
+    monkeypatch.setattr(paper, "_fetch", lambda u: paper.clean({"format": paper.FORMAT, "tests": [{"name": "Far", "url": "/lab/x"}]}, u))
+    assert paper.tests()["tests"][1]["url"] == "https://example.com/lab/x"
+    monkeypatch.setattr(paper, "TTL", 0)
+    monkeypatch.setattr(paper, "_fetch", lambda u: (_ for _ in ()).throw(OSError("down")))
+    d = paper.tests()
+    assert len(d["tests"]) == 2 and "last list" in d["errors"][-1]
+
+
+def test_paper_command_runs_the_script_again(home, monkeypatch, capsys):
+    monkeypatch.setattr(db, "studies_dir", lambda: home / "studies")
+    monkeypatch.setattr(db, "scan", lambda *a: [])
+    for n, code in (("good", "pass"), ("bad", "raise ValueError('no prices')")):
+        (home / "studies" / n).mkdir(parents=True)
+        (home / "studies" / n / "paper_tests.json").write_text("{}", encoding="utf-8")
+        (home / "studies" / n / "study.py").write_text(code, encoding="utf-8")
+    main(["paper"])
+    out = capsys.readouterr().out
+    assert "good: updated" in out and "bad: FAILED ValueError: no prices" in out

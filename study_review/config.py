@@ -9,7 +9,7 @@ import threading
 from . import db
 
 _LOCK = threading.Lock()
-DEFAULT = {"source": "", "keys": {}, "csv_dir": "", "agent": "", "command": "", "auto": False, "daily_max": 12}
+DEFAULT = {"source": "", "keys": {}, "csv_dir": "", "agent": "", "command": "", "auto": False, "daily_max": 12, "paper_url": ""}
 
 
 def path():

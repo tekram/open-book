@@ -60,11 +60,33 @@ export async function setupPage(ctx) {
         chosen && d.auto ? el('label', { className: 'field' }, 'Most runs a day', max, el('span', { className: 'mute', textContent: `${d.runs_today} today` })) : null,
         el('details', {}, el('summary', { textContent: 'I would rather start it myself' }), el('p', { className: 'mute', textContent: `Open your agent in ${d.folder} and paste this:` }), el('pre', { textContent: d.by_hand }), act('Copy', '', async () => { await navigator.clipboard.writeText(d.by_hand); return 'Copied'; }))),
       el('section', {}, el('h2', { textContent: '3. Try it' }), d.example ? el('p', {}, el('a', { href: ctx.link('example_qqq_dip'), textContent: 'Open the example study' }), ', click a trade and leave a note. Or ', el('a', { href: '#/new-idea', textContent: 'add your own idea' }), '.') : act('Build the example study', 'Fetching prices and testing two rules...', async () => { const r = await api('setup', { do: 'example' }); await ctx.reload(); ctx.go(ctx.link(r.study)); return r.message; }, true)),
+      (() => { const url = el('input', { type: 'url', value: d.paper_url || '', size: 60, placeholder: 'https://', 'aria-label': 'Address of a paper test list' });
+        return el('section', {}, el('h2', { textContent: 'Paper tests from somewhere else' }), el('p', { className: 'mute', textContent: 'Optional. The address of a list of paper tests, shown next to your own. Example, the tests of six7alpha.com: https://www.six7alpha.com/api/lab/paper-tests' }), el('label', { className: 'field' }, 'Address', url),
+          act('Save', 'Saving...', async () => { d = await api('setup', { do: 'save', paper_url: url.value.trim() }); return 'Saved'; })); })(),
       d.fresh ? el('section', {}, el('h2', { textContent: 'Start from scratch' }), el('p', { className: 'mute', textContent: 'Clears every study, note and idea. Your settings and keys stay. The old files move to data/old, so you can still get them back.' }), (() => { const ok = el('input', { type: 'text', 'aria-label': 'Type start fresh to confirm', placeholder: 'Type: start fresh' });
         return el('div', {}, el('label', { className: 'field' }, ok), act('Clear everything', 'Clearing...', async () => { const r = await api('setup', { do: 'fresh', sure: ok.value.trim().toLowerCase() }); ok.value = ''; await ctx.reload(); d = await api('setup'); draw(); return r.message; })); })(),
         d.starter.length ? act('Add the studies that came with Open Book', 'Loading...', async () => { const r = await api('setup', { do: 'starter' }); await ctx.reload(); d = await api('setup'); draw(); return r.message; }) : null) : null));
   }
   draw(); return box;
+}
+
+/** Rules that keep running on new days: the owner's own, and those of a website named on the Set up page. */
+export async function paperPage(ctx) {
+  const { el, api, sortable, go } = ctx, d = await api('paper'), sort = ['status', 1], box = el('div');
+  const p = (v, n = 1) => { if (v == null) return ''; const x = +(v * 100).toFixed(n); return (x > 0 ? '+' : x < 0 ? '\u2212' : '') + Math.abs(x).toFixed(n) + '%'; };
+  const order = ['passed', 'failed', 'ready', 'changed', 'silent', 'running', 'waiting', 'none', 'stopped'], tone = { passed: 'good', running: 'good', ready: 'good', failed: 'fail', changed: 'fail', silent: 'fail' };
+  const open = (t) => { if (!t.url) return; if (t.url.startsWith('#/')) go(t.url); else window.open(t.url, '_blank', 'noopener'); };
+  const name = (t) => el('div', {}, t.url ? el('a', { href: t.url, textContent: t.name, style: 'font-weight:600', onclick: (e) => e.stopPropagation(), ...(t.url.startsWith('#/') ? {} : { target: '_blank', rel: 'noopener' }) }) : el('b', { textContent: t.name }), el('div', { className: 'idea', textContent: [t.note, t.since && `since ${t.since}`].filter(Boolean).join(', ') }));
+  const cols = [['name', 'Test', (t) => t.name.toLowerCase(), name, 0, 1], ['status', 'Status', (t) => order.indexOf(t.status), (t) => el('span', { className: 'badge ' + (tone[t.status] || ''), title: t.updated ? `Last update ${t.updated}` : '', textContent: t.status_label || t.status || '' })],
+    ['ret', 'Account', (t) => t.ret, (t) => p(t.ret), 1, 0, 1, 'What the paper account made since the start'], ['bench', 'SPY', (t) => t.bench, (t) => p(t.bench) + (t.bench != null && t.bench_name && t.bench_name !== 'SPY' ? ` (${t.bench_name})` : ''), 1, 0, 1, 'What just holding SPY made over the same days'],
+    ['closed', 'Closed', (t) => t.closed || 0, (t) => `${t.closed || 0}${t.need ? ` of ${t.need}` : ''}`, 1, 0, 1, 'Finished trades, and how many the test needs'], ['won', 'Won', (t) => t.won, (t) => (t.won == null ? '' : Math.round(t.won * 100) + '%'), 1, 0, 1],
+    ['avg', 'Avg trade', (t) => t.avg, (t) => p(t.avg), 1, 0, 1, 'Average finished trade, after costs'], ['lead', 'Vs similar', (t) => t.lead, (t) => p(t.lead), 1, 0, 1, 'Average trade minus a fair comparison, where the test records one'], ['open', 'Open', (t) => t.open || 0, (t) => String(t.open ?? ''), 1, 0, 1]];
+  const groups = [['mine', 'Your own tests'], ...[...new Set(d.tests.map((t) => t.source))].filter((s) => s !== 'mine').map((s) => [s, `From ${s}`])];
+  const draw = () => box.replaceChildren(...groups.map(([s, title]) => { const rows = d.tests.filter((t) => t.source === s); return rows.length ? el('section', {}, el('h2', { textContent: `${title} (${rows.length})` }), el('div', { className: 'sheet papers' }, sortable(cols, rows, sort, open, draw))) : null; }).filter(Boolean),
+    ...(d.tests.length ? [] : [el('p', { textContent: 'No paper tests yet.' })]));
+  draw();
+  return el('div', { className: 'home one' }, el('div', {}, el('h1', { textContent: 'Paper tests' }), el('p', { className: 'lead', textContent: 'Rules that keep running on new days with pretend money. A good backtest is a reason to watch a rule, not proof.' }), ...d.errors.map((e) => el('p', { className: 'warn', textContent: e })), box,
+    el('details', {}, el('summary', { textContent: 'How to add one' }), el('p', { textContent: 'Leave a note on a rule: "start a paper test of this". Your agent freezes the rule and gives it a start day after the last price. Then run this once a day, after the market closes:' }), el('pre', { textContent: 'python -m study_review paper' }), el('p', { className: 'mute', textContent: 'Tests that run somewhere else can be shown here too: fill in their address on the Set up page.' }))));
 }
 
 /** The bars for a PASS. Read-only here; the open-source copy can change them. */

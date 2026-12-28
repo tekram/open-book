@@ -42,6 +42,8 @@ The first start installs what it needs into a `.venv` folder here, which takes a
 
 - **Add an idea.** Say which stocks, when to buy, when to sell and where the stop goes. The page shows when it is being tested, when the agent has a question, and when the study is ready.
 - **Leave a note.** Click a trade or a day on the chart. The answer appears in the same place.
+- **Paper test a rule.** Leave the note "start a paper test of this" on a rule. The agent freezes it with a start day in the future, and the **Paper tests** page follows it from there: account against SPY, trades won, average trade and how many trades it still needs. `python -m study_review paper` adds the new days; run it once a day after the close.
+- **Follow paper tests from elsewhere.** The Set up page takes the address of a list of tests. Ours: `https://www.six7alpha.com/api/lab/paper-tests`.
 - **Our studies are included.** Three finished studies come with it, with every rule and trade (most of them failed), so there is something to look at right away.
 - **Start from scratch.** The button at the bottom of the Set up page clears every study, note and idea in one go and keeps your settings. The old files move to `data/old`, so a mistake can be undone.
 - **Automatic or by hand.** On the Set up page you can let the agent start by itself when you leave a note. If you would rather start it yourself, the same page gives you one line to paste into your agent.

@@ -1,7 +1,7 @@
 // Study review page: studies list, one study (chart, trades, notes), notes inbox. All text goes in as textContent.
 import { Chart, steps, usd, pct, day, words, name } from './chart.js';
 import { Growth, Trades, growth, summary, totals } from './plots.js';
-import { ideasPage, setupPage, standardPage } from './pages.js';
+import { ideasPage, paperPage, setupPage, standardPage } from './pages.js';
 
 const $ = (id) => document.getElementById(id);
 const ROOT = document.querySelector('.sr'), WEB = ROOT.dataset.web === '1', OWNER = ROOT.dataset.owner !== '0', USER = OWNER || ROOT.dataset.user === '1', REPO = ROOT.dataset.repo || '';   // the website shows notes to the owner only
@@ -111,7 +111,7 @@ const badge = (v) => (v ? el('span', { className: 'badge ' + (/FAIL/.test(v) ? '
 // ------------------------------------------------------------------ studies list
 const homeSort = ['date', -1]; let homeText = '';
 function home() {
-  cls(false, true); $('crumbs').replaceChildren(); painters = []; document.title = WEB ? 'Open Book | Six7 Alpha' : 'Open Book';
+  cls(false, true); $('crumbs').replaceChildren(); painters = []; document.title = WEB ? 'Backtests | Six7 Alpha' : 'Open Book';
   const box = el('div'), inbox = el('div'), found = el('span', { className: 'mute', role: 'status' }), inp = el('input', { type: 'search', placeholder: 'Find a study', 'aria-label': 'Find a study by name, idea or verdict', value: homeText });
   const sum = (k) => S.studies.reduce((a, s) => a + (s[k] || 0), 0).toLocaleString('en-US');
   const draw = () => { const n = Object.fromEntries(S.studies.map((s) => [s.id, counts(s.id)])), w = homeText.toLowerCase().split(/\s+/).filter(Boolean), hit = S.studies.filter((s) => { const t = `${s.title} ${s.idea || ''} ${s.verdict || ''}`.toLowerCase(); return w.every((x) => t.includes(x)); });
@@ -125,7 +125,7 @@ function home() {
     if (OWNER) inbox.replaceChildren(...threadList()); else if (S.notes.length) inbox.replaceChildren(el('h2', { textContent: 'Discussions' }), el('p', { className: 'mute', textContent: 'What we asked about single trades, and what the test said.' }), ...talk()); };
   inp.oninput = () => { homeText = inp.value; draw(); };
   draw(); painters.push(draw);
-  $('app').replaceChildren(el('div', { className: OWNER || S.notes.length ? 'home' : 'home one' }, el('div', {}, el('div', { className: 'title' }, el('h1', { textContent: WEB ? 'Open Book' : 'Studies' }), WEB && !OWNER ? el('button', { type: 'button', className: 'go', textContent: 'Add an idea', onclick: () => go('#/new-idea') }) : null), el('p', { className: 'lead', textContent: !WEB ? 'Open a study to step through each buy, sell and stop on the chart, with the reason for it.' : 'Bring a trading idea. We test it in the open, pass or fail, and show every trade. Open a study to step through each buy, sell and stop, with the reason for it.' }), el('p', {}, el('a', { href: '#/standard', textContent: 'What a rule must do to pass' }), ': it has to beat holding SPY, not just make money.'), S.studies.length ? el('div', { className: 'finder' }, inp, found) : null, box), OWNER ? el('div', {}, el('h1', { textContent: 'Your notes' }), inbox) : S.notes.length ? el('div', {}, inbox) : null));
+  $('app').replaceChildren(el('div', { className: OWNER || S.notes.length ? 'home' : 'home one' }, el('div', {}, el('div', { className: 'title' }, el('h1', { textContent: WEB ? 'Backtests' : 'Studies' }), WEB && !OWNER ? el('button', { type: 'button', className: 'go', textContent: 'Add an idea', onclick: () => go('#/new-idea') }) : null), el('p', { className: 'lead', textContent: !WEB ? 'Open a study to step through each buy, sell and stop on the chart, with the reason for it.' : 'Bring a trading idea. We test it in the open, pass or fail, and show every trade. Open a study to step through each buy, sell and stop, with the reason for it.' }), el('p', {}, el('a', { href: '#/standard', textContent: 'What a rule must do to pass' }), ': it has to beat holding SPY, not just make money.'), S.studies.length ? el('div', { className: 'finder' }, inp, found) : null, box), OWNER ? el('div', {}, el('h1', { textContent: 'Your notes' }), inbox) : S.notes.length ? el('div', {}, inbox) : null));
 }
 
 // ------------------------------------------------------------------ one study
@@ -181,7 +181,7 @@ function shell() {
 function band() {
   const n = S.study.adr_days, L = ruleMeta(S.rule.id).levels || { buy: [], sell: [] }; if (!n || S.band === 'off') return null;
   const own = [...L.buy, ...L.sell][0], ema = S.band === 'rule' ? own && own[0] : +S.band; if (!ema) return null;
-  const lv = [...L.buy.filter((x) => x[0] === ema).map((x) => ({ k: x[1], side: 'buy' })), ...L.sell.filter((x) => x[0] === ema).map((x) => ({ k: x[1], side: 'sell' }))];
+  const lv = [...L.buy.filter((x) => x[0] === ema).map((x) => (x[1] === 'own' ? { k: -1, own: true, side: 'buy' } : { k: x[1], side: 'buy' })), ...L.sell.filter((x) => x[0] === ema).map((x) => ({ k: x[1], side: 'sell' }))];
   return { ema, days: n, levels: lv.length ? lv : [-2, -1, 0, 1, 2].map((k) => ({ k, side: null })) };
 }
 const VIEWS = [['price', 'Price'], ['growth', 'Growth of $1'], ['trades', 'All trades']];
@@ -346,14 +346,14 @@ function step(n) { if (!shown.length) return; const i = shown.indexOf(S.trade); 
 
 // ------------------------------------------------------------------ start, address, keys, live updates
 async function extra(which) {
-  const me = ++token; if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; cls(false); painters = []; $('crumbs').replaceChildren(); document.title = { setup: 'Set up', standard: 'Our standard' }[which] || 'Add an idea';
-  const ctx = { el, api, S, WEB, OWNER, USER, REPO, threads, threadBox, painters, save, when, link, go, store, fail, badges, reloadNotes, reload: load, published: () => (WEB ? OWNER : S.published) };
+  const me = ++token; if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; cls(false); painters = []; $('crumbs').replaceChildren(); document.title = { setup: 'Set up', standard: 'Our standard', paper: 'Paper tests' }[which] || 'Add an idea';
+  const ctx = { sortable, badge, el, api, S, WEB, OWNER, USER, REPO, threads, threadBox, painters, save, when, link, go, store, fail, badges, reloadNotes, reload: load, published: () => (WEB ? OWNER : S.published) };
   if (!WEB && which === 'new-idea') { try { S.published = (await api('setup')).published; } catch (e) { /* the page works without it */ } }
-  const page = which === 'setup' ? await setupPage(ctx) : which === 'standard' ? standardPage(ctx) : ideasPage(ctx); if (me === token) { $('app').replaceChildren(page); badges(); }
+  const page = which === 'setup' ? await setupPage(ctx) : which === 'standard' ? standardPage(ctx) : which === 'paper' ? await paperPage(ctx) : ideasPage(ctx); if (me === token) { $('app').replaceChildren(page); badges(); }
 }
 async function route() {
   const p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
-  try { if (p[0] === 'new-idea' || p[0] === 'standard' || (p[0] === 'setup' && !WEB)) await extra(p[0]); else if (p[0]) await openStudy(...p); else { token++; if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; home(); badges(); } } catch (e) { fail(e); if (!chart && p[0]) notice(`Could not open this: ${e.message}`, '#/'); }
+  try { if (p[0] === 'new-idea' || p[0] === 'standard' || (['setup', 'paper'].includes(p[0]) && !WEB)) await extra(p[0]); else if (p[0]) await openStudy(...p); else { token++; if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; home(); badges(); } } catch (e) { fail(e); if (!chart && p[0]) notice(`Could not open this: ${e.message}`, '#/'); }
 }
 async function load() { const j = await api('list'); Object.assign(S, { studies: j.studies, notes: j.notes, versions: j.versions, errors: j.errors, watching: j.watching, agent: j.agent || {}, suggested: j.suggested || 0, published: WEB || !!j.published, standard: j.standard || null, off: false }); lastNote = j.last_note; }
 let tick = 0;
@@ -370,7 +370,7 @@ addEventListener('keydown', (e) => {
   else if (e.key.toLowerCase() === 'n') { const t = document.querySelector('#side textarea'); if (t) { e.preventDefault(); t.focus(); t.scrollIntoView({ block: 'nearest' }); } }
   else if ('123'.includes(e.key) && (S.trade || S.date)) { const b = document.querySelectorAll('#side .seg button')[e.key - 1]; if (b) b.click(); }
 });
-$('newb').onclick = () => go('#/new-idea'); if (!WEB) $('setupb').onclick = () => go('#/setup');
+$('newb').onclick = () => go('#/new-idea'); if (!WEB) { $('setupb').onclick = () => go('#/setup'); $('paperb').onclick = () => go('#/paper'); }
 if (WEB && location.search === '?new-idea') { history.replaceState(null, '', '/studies#/new-idea'); }
 $('inboxb').onclick = () => dialog('Your notes', el('div', { style: 'padding-top:12px' }, ...threadList()));
 $('dlgx').onclick = () => $('dlg').close();

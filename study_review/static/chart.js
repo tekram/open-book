@@ -101,7 +101,8 @@ export class Chart {
     this.cv.style.cursor = t ? 'pointer' : 'crosshair';
     const L = [`${day(d.dates[i])}  ${pct(g)}`, `Open ${usd(d.open[i])}  High ${usd(d.high[i])}`, `Low ${usd(d.low[i])}  Close ${usd(d.close[i])}`];
     for (const k of this.o.show) if (d.lines[k] && d.lines[k][0][i] != null) L.push(`${name(k)} ${d.lines[k].map((s) => usd(s[i])).join(' / ')}`);
-    const bd = this.o.band; if (bd && d.lines['EMA' + bd.ema]) { const a = this.adrs(bd.days)[i], e = d.lines['EMA' + bd.ema][0][i]; if (a && e) { const s = (d.close[i] / e - 1) / a; L.push(`${Math.abs(s).toFixed(2)} ADR ${s < 0 ? 'below' : 'above'} the ${bd.ema} EMA (1 ADR = ${(a * 100).toFixed(1)}%)`); } }
+    const bd = this.o.band; if (bd && d.lines['EMA' + bd.ema]) { const a = this.adrs(bd.days)[i], e = d.lines['EMA' + bd.ema][0][i]; if (a && e) { const s = (d.close[i] / e - 1) / a; L.push(`${Math.abs(s).toFixed(2)} ADR ${s < 0 ? 'below' : 'above'} the ${bd.ema} EMA (1 ADR = ${(a * 100).toFixed(1)}%)`); }
+      const z = bd.levels.some((q) => q.own) && d.zones && (d.zones[bd.ema] || [])[i]; if (z) L.push(`Buy order waiting at ${usd(z)}`); }
     L.push(`Held: ${Math.round(this.held(this.o.steps, d.dates[i]) * 100)}%`);
     if (t) L.push(`Trade bought ${day(t.entry_date)}: ${pct(t.net_return)}. Click to open.`);
     if (p) L.push('Passed on: ' + p.why);
@@ -115,15 +116,15 @@ export class Chart {
     const { box, cv, d, o } = this, W0 = box.clientWidth, H = box.clientHeight; if (!d || !o || !W0) return;
     const r = devicePixelRatio || 1; cv.width = W0 * r; cv.height = H * r; const c = cv.getContext('2d'); c.scale(r, r);
     const css = getComputedStyle(box), C = (k) => css.getPropertyValue('--' + k).trim(), font = (w = 400) => { c.font = `${w} 12px ${C('font')}`; };
-    const band = o.band && d.lines['EMA' + o.band.ema] ? o.band : null, NM = W0 > 620 && (o.show.size || band) ? 104 : 0;   // line names get their own margin, off the candles
+    const band = o.band && d.lines['EMA' + o.band.ema] ? o.band : null, NM = W0 > 620 && (o.show.size || band) ? 114 : 0;   // line names get their own margin, off the candles
     this.W = W0 - AX - NM; const W = this.W, AXX = W + NM, [a, b] = this.view, k = this.px(), X = (i) => (i - a + 0.5) * k, B = H - DATES - STRIP - 8, SY = H - DATES;
     const i0 = Math.max(0, Math.floor(a)), i1 = Math.min(d.dates.length - 1, Math.ceil(b)), show = [...o.show].filter((s) => d.lines[s]);
     c.fillStyle = C('sheet'); c.fillRect(0, 0, W0, H); font(); c.textBaseline = 'middle'; this.hits = [];
     // price range
     let lo = Infinity, hi = -Infinity;
     for (let i = i0; i <= i1; i++) { lo = Math.min(lo, d.low[i]); hi = Math.max(hi, d.high[i]); for (const s of show) for (const l of d.lines[s]) if (l[i] != null && !s.startsWith('SMA')) { lo = Math.min(lo, l[i]); hi = Math.max(hi, l[i]); } }
-    const BE = band && d.lines['EMA' + band.ema][0], BA = band && this.adrs(band.days), at = (i, k) => (BE[i] == null || BA[i] == null ? null : BE[i] * (1 + k * BA[i]));
-    if (band) for (let i = i0; i <= i1; i++) for (const q of band.levels) { const v = at(i, q.k); if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+    const BE = band && d.lines['EMA' + band.ema][0], BA = band && this.adrs(band.days), at = (i, q) => (q.own ? ((d.zones || {})[band.ema] || [])[i] ?? null : BE[i] == null || BA[i] == null ? null : BE[i] * (1 + q.k * BA[i]));
+    if (band) for (let i = i0; i <= i1; i++) for (const q of band.levels) { const v = at(i, q); if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
     if (this.sel && this.sel.stop_price != null) lo = Math.min(lo, this.sel.stop_price);
     if (this.sel) for (const [, v] of this.sel.marks || []) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
     if (!(hi > lo)) { hi = lo * 1.01 + 0.01; }
@@ -153,9 +154,9 @@ export class Chart {
     if (this.selDay) { c.fillStyle = C('penbg'); c.fillRect(X(this.idx(this.selDay)) - Math.max(k, 5) / 2, TOP, Math.max(k, 5), B - TOP); }
     // the ADR band: how far price is stretched from the chosen EMA. Shaded from the EMA out to where the rule buys (blue) and sells (orange)
     const ends = [];
-    if (band) { const run = (k, back) => { let on = back; for (let j = i0; j <= i1; j++) { const i = back ? i1 - (j - i0) : j, v = at(i, k); if (v == null) continue; on ? c.lineTo(X(i), Y(v)) : c.moveTo(X(i), Y(v)); on = true; } };
-      for (const sg of [-1, 1]) { const far = band.levels.filter((q) => q.k * sg > 0).sort((p, q) => q.k * sg - p.k * sg)[0]; if (!far) continue; c.beginPath(); run(0); run(far.k, true); c.closePath(); c.fillStyle = C(far.side === 'buy' ? 'bandb' : far.side === 'sell' ? 'bands' : 'hover'); c.fill(); }
-      for (const q of band.levels) { c.strokeStyle = C(q.side || 'ind1'); c.lineWidth = 1.6; c.setLineDash(q.k ? [] : [6, 3]); c.beginPath(); run(q.k); c.stroke(); const v = at(i1, q.k); if (v != null) ends.push([Y(v), (q.side === 'buy' ? 'Buy ' : q.side === 'sell' ? 'Sell ' : '') + (q.k ? `${Math.abs(q.k)} ADR ${q.k < 0 ? 'below' : 'above'}` : `at ${band.ema} EMA`), q.side]); } c.setLineDash([]); }
+    if (band) { const run = (q, back) => { let on = back; for (let j = i0; j <= i1; j++) { const i = back ? i1 - (j - i0) : j, v = at(i, q); if (v == null) continue; on ? c.lineTo(X(i), Y(v)) : c.moveTo(X(i), Y(v)); on = true; } };
+      for (const sg of [-1, 1]) { const far = band.levels.filter((q) => q.k * sg > 0).sort((p, q) => q.k * sg - p.k * sg)[0]; if (!far) continue; c.beginPath(); run({ k: 0 }); run(far, true); c.closePath(); c.fillStyle = C(far.side === 'buy' ? 'bandb' : far.side === 'sell' ? 'bands' : 'hover'); c.fill(); }
+      for (const q of band.levels) { c.strokeStyle = C(q.side || 'ind1'); c.lineWidth = 1.6; c.setLineDash(q.k ? [] : [6, 3]); c.beginPath(); run(q); c.stroke(); const v = at(i1, q), z = q.own && v != null && BE[i1] && BA[i1] ? +((v / BE[i1] - 1) / BA[i1]).toFixed(1) : q.k; if (v != null) ends.push([Y(v), (q.side === 'buy' ? 'Buy ' : q.side === 'sell' ? 'Sell ' : '') + (z ? `${Math.abs(z)} ADR ${z < 0 ? 'below' : 'above'}` : `at ${band.ema} EMA`), q.side]); } c.setLineDash([]); }
     // study lines: greys with names at the right edge, so buys, sells and notes own the colour
     show.forEach((n, z) => { const g = d.lines[n]; g.forEach((l, m) => {
       c.strokeStyle = C(z % 2 ? 'ind2' : 'ind1'); c.lineWidth = n.startsWith('SMA') ? 2 : 1.3; c.setLineDash(g.length === 3 && m === 1 ? [5, 4] : n.startsWith('BB') ? [] : [[], [7, 3], [2, 3]][z % 3]);

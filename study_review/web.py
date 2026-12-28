@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from . import agent, config, db, prices, standard
+from . import agent, config, db, paper, prices, standard
 
 try:                                    # the parts that belong to six7alpha.com; not in the public repo
     from . import legacy, sync
@@ -85,6 +85,18 @@ def lines(close, specs) -> dict:
     return out
 
 
+def zones(df, specs, adr_days) -> dict:
+    """{EMA: price of the buy order that waits on each day} for rules whose distance is each stock's own past extreme.
+    chart_zones: {"10": {"q": 0.0075, "days": 756}} = the 0.75% lowest stretches of the last 756 days, all known the evening before."""
+    out = {}
+    adr = (df["high"] / df["low"] - 1).rolling(adr_days or 20).mean().shift()
+    for n, z in (specs or {}).items():
+        ema = df["close"].ewm(span=int(n), adjust=False).mean().shift()
+        k = ((df["low"] / ema - 1) / adr).rolling(int(z["days"]), min_periods=min(252, int(z["days"]))).quantile(float(z["q"])).shift()
+        out[str(n)] = (ema * (1 + k * adr)).where(k < 0)
+    return out
+
+
 def bars(study: dict, symbol: str) -> dict:
     """Daily bars and chart lines, adjusted the way the study adjusted them. as_of = the end of the study's data:
     a dividend paid after the export would otherwise move every candle away from the study's buy and sell prices."""
@@ -101,7 +113,8 @@ def bars(study: dict, symbol: str) -> dict:
     def col(s):
         return [None if v != v else float(f"{v:.6g}") for v in s.iloc[i0:].astype(float)]
     out = {"dates": [d.strftime("%Y-%m-%d") for d in df.index[i0:]], **{k: col(df[k]) for k in ("open", "high", "low", "close")},
-           "lines": {k: [col(s) for s in v] for k, v in lines(df["close"].astype(float), study.get("chart_lines")).items()}}
+           "lines": {k: [col(s) for s in v] for k, v in lines(df["close"].astype(float), study.get("chart_lines")).items()},
+           **({"zones": {k: col(s) for k, s in zones(df.astype(float), study["chart_zones"], study.get("adr_days")).items()}} if study.get("chart_zones") else {})}
     _BARS[key] = out
     while len(_BARS) > 24:
         _BARS.popitem(last=False)
@@ -158,6 +171,8 @@ def _get(route: str, q: dict) -> Response:
     if route == "/api/studies/list":
         refresh()
         return _json({**state(), "studies": db.studies(), "notes": db.notes()})
+    if route == "/api/studies/paper":
+        return _json(paper.tests())
     if route == "/api/studies/setup":
         return _json(setup())
     if route == "/api/studies/notes":
@@ -182,16 +197,18 @@ def setup() -> dict:
                         for k, v in prices.SOURCES.items() if k != "store" or prices.has_store()],
             "source": prices.source(), "chosen": bool(cfg["source"]), "csv_dir": str(prices.csv_dir()),
             "agents": [{"id": k, "label": v, "found": k == "custom" or bool(agent.find(k))} for k, v in agent.AGENTS.items()],
-            "agent": cfg["agent"], "command": cfg["command"], "auto": cfg["auto"], "daily_max": cfg["daily_max"], "runs_today": agent.runs_today(),
+            "agent": cfg["agent"], "command": cfg["command"], "auto": cfg["auto"], "daily_max": cfg["daily_max"], "paper_url": cfg["paper_url"], "runs_today": agent.runs_today(),
             "example": bool(db.study("example_qqq_dip")), "by_hand": f"Read {agent.GUIDE.relative_to(db.ROOT).as_posix()}, then run `python -m {agent.PKG} waiting` and work through what is waiting.", "folder": str(db.ROOT), "fresh": db.STANDALONE, "starter": sorted(p.name[:-8] for p in db.STARTER.glob("*.json.gz") if not (db.studies_dir() / p.name[:-8]).exists()) if db.STANDALONE else [], "published": bool(sync and sync.enabled())}
 
 
 def _setup(d: dict) -> Response:
     what = d.get("do")
     if what == "save":
-        ch = {k: d[k] for k in ("source", "keys", "csv_dir", "agent", "command", "auto", "daily_max") if k in d}
+        ch = {k: d[k] for k in ("source", "keys", "csv_dir", "agent", "command", "auto", "daily_max", "paper_url") if k in d}
         if ch.get("source", "yahoo") not in prices.SOURCES or ch.get("agent", "") not in ("", *agent.AGENTS):
             raise ValueError("unknown choice")
+        if "paper_url" in ch:
+            ch["paper_url"] = paper.check_url(ch["paper_url"])
         if "daily_max" in ch:
             ch["daily_max"] = min(200, max(1, int(ch["daily_max"])))
         if not isinstance(ch.get("keys", {}), dict) or set(ch.get("keys", {})) - {f for s in prices.SOURCES.values() for f, _ in s["fields"]}:
