@@ -90,7 +90,7 @@ export async function paperPage(ctx) {
 }
 
 /** Every rule of every study in one table, next to holding SPY over the same days. */
-const SC = { text: '', study: '', show: 'all', all: false, sort: ['diff', -1] };
+const SC = { text: '', study: '', show: '', all: false, sort: ['diff', -1] };
 export function scoreTable(ctx, d) {
   const { el, sortable, badge, go, link } = ctx, box = el('div'), found = el('span', { className: 'mute', role: 'status' });
   const p = (v, n = 1) => { if (v == null) return ''; const x = +(v * 100).toFixed(n); return (x > 0 ? '+' : x < 0 ? '\u2212' : '') + Math.abs(x).toFixed(n) + '%'; }, diff = (r) => (r.cagr == null || r.spy == null ? null : r.cagr - r.spy);
@@ -98,14 +98,15 @@ export function scoreTable(ctx, d) {
     ['name', 'Rule', (r) => r.name.toLowerCase(), (r) => el('div', {}, el('a', { href: link(r.study, r.rule), textContent: r.name, style: 'font-weight:600' }), el('div', { className: 'idea', textContent: r.title }), r.held > 1.05 ? el('div', { className: 'lever', textContent: 'Borrowed money or a 2x/3x fund' }) : null), 0, 1],
     ['diff', 'Against SPY', diff, (r) => { const v = diff(r); return el('b', { className: v == null ? '' : v > 0 ? 'up' : 'down', textContent: v == null ? 'no SPY prices' : p(v).replace('%', '') }); }, 1, 0, 1, 'Points a year more or less than holding SPY'],
     ['cagr', 'Rule a year', (r) => r.cagr, (r) => p(r.cagr), 1, 0, 1, 'Return a year after costs'], ['spy', 'SPY a year', (r) => r.spy, (r) => p(r.spy), 1, 0, 1, 'Holding SPY over the same days, with dividends'],
-    ['verdict', 'Verdict', (r) => r.verdict || '~', (r) => (r.judged ? badge(r.verdict) : el('span', { className: 'mute', title: 'A version tried along the way. It never took the full test', textContent: 'not judged' }))],
+    ['verdict', 'Verdict', (r) => r.verdict || '~', (r) => (r.judged ? el('div', {}, badge(r.verdict), r.why ? el('div', { className: 'why', title: r.why.full, textContent: r.why.short }) : null) : el('span', { className: 'mute', title: 'A version tried along the way. It never took the full test', textContent: 'not judged' }))],
     ['hold', 'Just held', (r) => r.hold, (r) => p(r.hold), 1, 0, 1, 'Simply holding what the rule traded, a year'],
     ['dd', 'Largest drop', (r) => r.dd, (r) => el('div', {}, p(r.dd, 0), r.spy_dd == null ? null : el('div', { className: 'idea', textContent: `SPY ${p(r.spy_dd, 0)}` })), 1, 0, 0, 'The worst fall from a high, and the worst fall of SPY over the same days'],
     ['held', 'In market', (r) => r.held, (r) => (r.held == null ? '' : Math.round(r.held * 100) + '%'), 1, 0, 1, 'How much of the money was in the market on an average day. Over 100% means borrowed money or a 2x or 3x fund'],
     ['trades', 'Trades', (r) => r.trades, (r) => r.trades.toLocaleString('en-US'), 1, 0, 1], ['from', 'Years', (r) => r.from, (r) => (r.from ? `${r.from.slice(0, 4)}\u2013${r.to.slice(0, 4)}` : '')]];
-  const shows = [['all', 'All', () => true], ['beat', 'Beat SPY', (r) => diff(r) > 0], ['judged', 'Took the full test', (r) => r.judged]], seg = el('div', { className: 'seg', role: 'group', 'aria-label': 'Which rules to show' });
+  const shows = [['judged', 'Took the full test', (r) => r.judged], ['beat', 'Made more than SPY', (r) => diff(r) > 0], ['all', 'All', () => true]], seg = el('div', { className: 'seg', role: 'group', 'aria-label': 'Which rules to show' });
   const inp = el('input', { type: 'search', placeholder: 'Find a rule', 'aria-label': 'Find a rule by name or study', value: SC.text, oninput: () => { SC.text = inp.value; draw(); } });
   const pick = el('select', { 'aria-label': 'Show one study', onchange: () => { SC.study = pick.value; draw(); } }, el('option', { value: '', textContent: 'All studies' }), ...[...new Map(d.rows.map((r) => [r.study, r.title]))].map(([id, title]) => el('option', { value: id, textContent: title, selected: id === SC.study })));
+  if (!SC.show) SC.show = d.judged ? 'judged' : 'all';
   const draw = () => {
     const w = SC.text.toLowerCase().split(/\s+/).filter(Boolean), base = d.rows.filter((r) => (!SC.study || r.study === SC.study) && w.every((x) => `${r.name} ${r.title}`.toLowerCase().includes(x))), hit = base.filter(shows.find((s) => s[0] === SC.show)[2]);
     seg.replaceChildren(...shows.map(([k, label, f]) => el('button', { type: 'button', 'aria-pressed': String(k === SC.show), textContent: `${label} (${base.filter(f).length})`, onclick: () => { SC.show = k; SC.all = false; draw(); } })));
@@ -121,7 +122,8 @@ export function scoreTable(ctx, d) {
 /** The three numbers above the table. */
 export function scoreHead(ctx, d) {
   const { el } = ctx, tile = (n, text) => el('div', {}, el('b', { textContent: n.toLocaleString('en-US') }), el('span', { textContent: text }));
-  return el('div', { className: 'tiles' }, tile(d.n, 'rules tested'), tile(d.beat_spy, `made more a year than holding SPY (${d.compared} could be compared)`), tile(d.passed, `of the ${d.judged} that took the full test passed it`));
+  return el('div', { className: 'tiles' }, tile(d.n, 'rules tested'), tile(d.beat_spy, `made more a year than holding SPY (${d.compared} could be compared)`), tile(d.passed, `of the ${d.judged} that took the full test passed it`),
+    d.beat_spy ? el('p', {}, `Do not read the ${d.beat_spy} as winners. `, `${d.beat_unjudged} of them never took the full test: many were picked on the same years they are measured on. ${d.beat_borrowed} use borrowed money or a 2x/3x fund.`) : null);
 }
 
 /** The bars for a PASS. Read-only here; the open-source copy can change them. */

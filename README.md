@@ -35,7 +35,7 @@ See it in use at [six7alpha.com/studies](https://www.six7alpha.com/studies), whe
 
 ## What our own tests found
 
-We tested 459 rules in 20 studies. **82 made more a year than holding SPY, and 0 of the 159 that took the full test passed it.** 457 rules could be compared with SPY. Many of the 82 were chosen on the same years they are measured on, or use borrowed money, so making more is not the same as passing.
+We tested 459 rules in 20 studies. **82 made more a year than holding SPY, and 0 of the 159 that took the full test passed it.** 457 rules could be compared with SPY. 66 of the 82 never took the full test: many were picked on the same years they are measured on. Making more is not the same as passing.
 
 | Study | Rules | Made more than SPY | Took the full test | Passed |
 |---|---:|---:|---:|---:|

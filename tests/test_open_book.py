@@ -314,4 +314,8 @@ def test_score_compares_a_rule_with_spy_over_the_same_days():
     assert (own["cagr"], own["spy"], own["trades"], own["source"]) == (0.2, 0.1, 7, "study")            # a published result wins
     none = score.one(study, {"id": "R2", "status": "exploration", "verdict": "RUNNING"}, [], None, lambda s: abc, spy)
     assert none["cagr"] is None and none["verdict"] is None
-    assert score.totals([r, own, none]) == {"n": 3, "compared": 2, "beat_spy": 2, "beat_both": 0, "judged": 2, "passed": 1}
+    assert score.totals([r, own, none]) == {"n": 3, "compared": 2, "beat_spy": 2, "beat_both": 0, "beat_unjudged": 0, "beat_borrowed": 0, "judged": 2, "passed": 1}
+    assert score.why({"status": "judged", "verdict": "PASS", "finding": "x"}) is None and score.why({"status": "exploration"}) is None
+    w = score.why({"status": "judged", "verdict": "FAIL", "finding": "Did not pass: Sharpe 0.45 (0.70 needed); timing no better than chance (p 0.50, below 0.01 needed). Made 4.2% a year on the judged days; holding SPY made 14.3%."})
+    assert w["short"] == "Could be luck. Too little return for its risk" and "Made 4.2%" not in w["full"]
+    assert score.why({"status": "judged", "verdict": "FAIL", "finding": "TSLA: 42 trades, edge +0.1% (p 0.41). Your version."})["short"] == "Could be luck"

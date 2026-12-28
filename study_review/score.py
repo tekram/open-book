@@ -18,7 +18,7 @@ import pandas as pd
 from . import db, prices
 
 logger = logging.getLogger(__name__)
-VERSION = 1                 # bump when the numbers are worked out differently
+VERSION = 2                 # bump when the numbers are worked out differently
 _LOCK = threading.Lock()
 
 
@@ -39,6 +39,36 @@ def cost_of(study: dict) -> float:
     """One side of a trade. Same reading of the study's text as plots.js."""
     m = re.match(r"\s*([\d.]+)", str(study.get("costs") or ""))
     return float(m[1]) / 200 if m else 0.0
+
+
+# a missed bar in the study's words -> what it means for a reader, most telling first
+PLAIN = ((r"similar|equally strong|random days", "No better than similar trades on the same days"),
+         (r"luck|chance|\bp \d|\bp\b|\bedge\b|null|filter value|sector value", "Could be luck"),
+         (r"without (the|its) best", "Lives off a few big winners"),
+         (r"repeat|half|stretch|corrections|19\d0s|no gain in|lost in|other funds|from \d{4} on", "Did not hold up in other years or stocks"),
+         (r"sharpe|goal|fell .* from its high|largest drop", "Too little return for its risk"),
+         (r"a year|above spy", "Made less than just holding"),
+         (r"average trade|profit factor|cost", "Average trade too small"),
+         (r"only \d+ trades", "Too few trades"))
+
+
+def why(rule: dict) -> Optional[dict]:
+    """Why a judged rule did not pass: at most two short reasons, and the study's own words."""
+    v = rule.get("verdict") or ""
+    if rule.get("status") != "judged" or not re.match("FAIL|LEAD|NEAR", v):
+        return None
+    full, m = (rule.get("finding") or "").strip(), rule.get("missed") or []
+    own = re.match(r"Did not pass: (.*?)\.(?= Made | Against |$)", full)
+    bars = m or (own[1].split("; ") if own else [])
+    if bars:
+        hits = [text for pat, text in PLAIN if any(re.search(pat, b, re.I) for b in bars)]
+        return {"short": ". ".join(hits[:2]) or bars[0], "full": "Missed: " + "; ".join(bars)}
+    if not full:
+        return None
+    if v.startswith("LEAD"):
+        return {"short": "Promising, not proven", "full": full}
+    p = re.search(r"\bp (0?\.\d+|1\.0+)", full)            # a study without a list of bars: its own test against random buys
+    return {"short": "Could be luck" if p and float(p[1]) >= 0.05 else "Open the rule for the reason", "full": full}
 
 
 def sleeve(close: pd.Series, trades: List[dict], position: Optional[list], cost: float):
@@ -171,7 +201,8 @@ def rows() -> Dict[str, list]:
                 if any(r["cagr"] is not None for r in d["rows"]):       # without any price: try again next time
                     fp.parent.mkdir(parents=True, exist_ok=True)
                     fp.write_text(json.dumps(d, allow_nan=False), encoding="utf-8")
-            out += [{**r, "title": s["title"]} for r in d["rows"]]
+            said = {r["id"]: why(r) for r in db.study(s["id"])["rules"]}      # words, not prices: never from the saved file
+            out += [{**r, "title": s["title"], "why": said.get(r["rule"])} for r in d["rows"]]
     return {"rows": out, **totals(out)}
 
 
@@ -179,4 +210,5 @@ def totals(rs: List[dict]) -> dict:
     ok = [r for r in rs if r["cagr"] is not None and r["spy"] is not None]
     won = [r for r in ok if r["cagr"] > r["spy"]]
     return {"n": len(rs), "compared": len(ok), "beat_spy": len(won), "beat_both": sum(r["hold"] is not None and r["cagr"] > r["hold"] for r in won),
+            "beat_unjudged": sum(not r["judged"] for r in won), "beat_borrowed": sum((r["held"] or 0) > 1.05 for r in won),
             "judged": sum(r["judged"] for r in rs), "passed": sum((r["verdict"] or "") == "PASS" for r in rs)}
