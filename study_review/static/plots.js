@@ -1,8 +1,8 @@
-// Growth of $1 (rule against buy and hold) and one bar per trade. Plain canvas, same colours as the price chart.
-import { steps, pct, day, words, strip, lasted, span } from './chart.js';
+// The growth of $1 behind every number, its small picture, and one bar per trade. Plain canvas, same colours as the price chart.
+import { steps, pct, day, words, lasted } from './chart.js';
 
 const css = (box) => { const s = getComputedStyle(box); return (k) => s.getPropertyValue('--' + k).trim(); };
-const money = (v) => '$' + (v >= 100 ? Math.round(v).toLocaleString('en-US') : v >= 10 ? String(+v.toFixed(1)) : v.toFixed(2));
+export const money = (v) => '$' + (v >= 100 ? Math.round(v).toLocaleString('en-US') : v >= 10 ? String(+v.toFixed(1)) : v.toFixed(2));
 
 /** Daily value of $1 in the rule and in buy and hold, over the study's own periods, after costs.
  *  Position rules change at the close; other rules are marked from their trades' own prices. Idle cash earns nothing, borrowing is free. */
@@ -25,7 +25,7 @@ export function growth(study, rule, symbol, bars) {
   return g;
 }
 /** Below this many days a yearly number would be a guess, so none is given. */
-const SHORT = 60;
+export const SHORT = 60;
 export const yearly = (x) => (x.cagr == null ? `${pct(x.end - 1)} in all` : `${pct(x.cagr)} a year`);
 export function summary(vals) { let top = 0, dd = 0; for (const v of vals) { top = Math.max(top, v); dd = Math.min(dd, v / top - 1); } return { cagr: vals.length <= SHORT ? null : Math.pow(vals[vals.length - 1], 252 / Math.max(1, vals.length - 1)) - 1, dd, end: vals[vals.length - 1] }; }
 
@@ -42,12 +42,12 @@ export function tally(trades, from, to) {
   return { n: T.length, win: T.length ? T.filter((x) => x > 0).length / T.length : null, mean: T.length ? sum(T) / T.length : null, pf: lost > 0 ? sum(T.filter((x) => x > 0)) / lost : null, worst: T.length ? T.reduce((a, x) => Math.min(a, x)) : null };
 }
 
-class Plot {
+export class Plot {
   constructor(box) {
     this.box = box; this.cv = document.createElement('canvas'); this.cv.setAttribute('role', 'img'); this.tip = document.createElement('div'); this.tip.className = 'tip'; this.tip.hidden = true; box.replaceChildren(this.cv, this.tip);
     this.ro = new ResizeObserver(() => this.draw()); this.ro.observe(box);
     this.cv.addEventListener('pointermove', (e) => { const r = this.cv.getBoundingClientRect(); this.at = [e.clientX - r.left, e.clientY - r.top]; this.draw(); });
-    this.cv.addEventListener('pointerleave', () => { this.at = null; this.tip.hidden = true; this.draw(); });
+    this.cv.addEventListener('pointerleave', (e) => { if (this.hold && e.pointerType === 'touch') return; this.at = null; this.tip.hidden = true; this.draw(); });
     this.cv.addEventListener('click', () => { if (this.hot != null) this.pick(this.hot); });
   }
   destroy() { this.ro.disconnect(); }
@@ -57,26 +57,13 @@ class Plot {
   say(lines, x, W) { this.tip.textContent = lines.join('\n'); this.tip.hidden = false; const w = this.tip.offsetWidth; this.tip.style.left = Math.max(0, x + 14 + w > W ? x - 14 - w : x + 14) + 'px'; this.tip.style.top = '26px'; }
 }
 
-export class Growth extends Plot {
-  constructor(box, mini, onPick) { super(box); this.mini = mini; this.pick = onPick; }
-  set(g, o) { this.g = g; this.o = o; this.cv.setAttribute('aria-label', o.label); this.draw(); }
+/** The small growth picture beside the chart: lines = [{ vals, col, w, dash }] on the same days. */
+export class Mini extends Plot {
+  set(lines, label) { this.lines = lines; this.cv.setAttribute('aria-label', label); this.draw(); }
   draw() {
-    if (!this.g) return; const s = this.start(); if (!s) return; const { W, H, c, C } = s, { g, o, mini } = this, n = g.dates.length, R = mini ? 0 : 150, T = mini ? 4 : 24, B = H - (mini ? 4 : 22), L = mini ? 0 : 52, w = W - R - L - (mini ? 0 : 6), E = L + w;
-    const series = [['hold', o.hold, 'ind1', 1.4], ...(o.other ? [['other', o.otherName, 'mute', 1.6]] : []), ['rule', o.name, 'buy', 2.2]], val = (k) => (k === 'other' ? o.other.rule : g[k]);
-    let lo = 1, hi = 1; for (const [k] of series) for (const v of val(k)) { if (v > 0 && v < lo) lo = v; if (v > hi) hi = v; }
-    lo *= 0.95; hi *= 1.05; const X = (i) => L + (i / Math.max(1, n - 1)) * w, Y = (v) => T + ((Math.log(hi) - Math.log(Math.max(v, lo))) / (Math.log(hi) - Math.log(lo))) * (B - T);
-    if (!mini) {
-      const seen = []; for (const p of o.periods || []) { const a = g.dates.findIndex((d) => d >= p.start); let b = g.dates.length - 1; while (b > 0 && g.dates[b] > p.end) b--; if (a >= 0 && b > a) seen.push({ p, x1: X(a), x2: X(b) }); } strip(c, seen, T, T - 6, 9, C);
-      c.lineWidth = 1; for (let e = -4; e < 7; e++) for (const m of hi / lo > 30 ? [1, 3] : [1, 1.5, 2, 3, 5, 7]) { const v = m * 10 ** e; if (v < lo || v > hi) continue; const y = Math.round(Y(v)) + 0.5; c.strokeStyle = C(v === 1 ? 'line' : 'grid'); c.beginPath(); c.moveTo(L, y); c.lineTo(E, y); c.stroke(); c.fillStyle = C('mute'); c.textAlign = 'right'; c.fillText(money(v), L - 7, y); c.textAlign = 'left'; }
-      let last = -99; for (let i = 1; i < n; i++) if (g.dates[i].slice(0, 4) !== g.dates[i - 1].slice(0, 4) && X(i) - last > 44 && X(i) < E - 26) { last = X(i); c.fillStyle = C('mute'); c.fillText(g.dates[i].slice(0, 4), last, H - 9); c.fillRect(last, B, 1, 4); }
-      if (last < 0) for (let i = 0, st = Math.max(1, Math.ceil(n / (w / 90))); i < n; i += st) if (X(i) < E - 40) { c.fillStyle = C('mute'); c.fillText(day(g.dates[i], false), X(i), H - 9); c.fillRect(X(i), B, 1, 4); }      // all in one year: name the days
-    }
-    for (const [k, , col, lw] of series) { c.strokeStyle = C(col); c.lineWidth = mini ? lw * 0.8 : lw; c.lineJoin = 'round'; c.setLineDash(k === 'other' ? [5, 4] : []); c.beginPath(); val(k).forEach((v, i) => (i ? c.lineTo(X(i), Y(v)) : c.moveTo(X(i), Y(v)))); c.stroke(); } c.setLineDash([]);
-    if (mini) return;
-    const ends = series.map(([k, t, col]) => ({ t, col, v: val(k)[n - 1], y: Y(val(k)[n - 1]) })).sort((p, q) => p.y - q.y); for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 34); const over = ends.length ? ends[ends.length - 1].y + 16 - B : 0; if (over > 0) ends.forEach((e) => { e.y -= over; });
-    for (const e of ends) { c.fillStyle = C(e.col); c.fillRect(E + 6, e.y - 14, 3, 28); c.fillStyle = C('ink'); c.font = `600 13px ${C('font')}`; c.fillText(money(e.v), E + 14, e.y - 7); c.font = `12px ${C('font')}`; c.fillStyle = C('mute'); let t = e.t; while (c.measureText(t).width > R - 16 && t.length > 4) t = t.slice(0, -2); c.fillText(t === e.t ? t : t + '\u2026', E + 14, e.y + 8); }
-    this.hot = null; if (this.at && this.at[0] >= L && this.at[0] <= E) { const i = Math.min(n - 1, Math.max(0, Math.round(((this.at[0] - L) / w) * (n - 1)))); this.hot = g.dates[i]; const x = Math.round(X(i)) + 0.5; c.strokeStyle = C('mute'); c.lineWidth = 1; c.beginPath(); c.moveTo(x, T); c.lineTo(x, B); c.stroke();
-      for (const [k, , col] of series) { c.fillStyle = C(col); c.beginPath(); c.arc(x, Y(val(k)[i]), 4, 0, 7); c.fill(); } this.say([day(g.dates[i]), ...series.slice().reverse().map(([k, t]) => `${t}: ${money(val(k)[i])}`), 'Click to see this day on the price chart'], x, W); } else this.tip.hidden = true;
+    if (!this.lines) return; const s = this.start(); if (!s) return; const { W, H, c, C } = s; let lo = 1, hi = 1; for (const l of this.lines) for (const v of l.vals) { if (v > 0 && v < lo) lo = v; if (v > hi) hi = v; }
+    lo *= 0.95; hi *= 1.05; const Y = (v) => 4 + ((Math.log(hi) - Math.log(Math.max(v, lo))) / (Math.log(hi) - Math.log(lo))) * (H - 8); c.lineJoin = 'round';
+    for (const l of this.lines) { const n = l.vals.length; c.strokeStyle = C(l.col); c.lineWidth = l.w * 0.8; c.setLineDash(l.dash || []); c.beginPath(); l.vals.forEach((v, i) => { const x = (i / Math.max(1, n - 1)) * W; if (i) c.lineTo(x, Y(v)); else c.moveTo(x, Y(v)); }); c.stroke(); }
   }
 }
 

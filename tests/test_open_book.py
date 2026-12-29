@@ -321,6 +321,36 @@ def test_score_compares_a_rule_with_spy_over_the_same_days():
     assert score.why({"status": "judged", "verdict": "FAIL", "finding": "TSLA: 42 trades, edge +0.1% (p 0.41). Your version."})["short"] == "Could be luck"
 
 
+def test_growth_line_next_to_spy_and_qqq():
+    import pandas as pd
+    from study_review import score
+    days = pd.bdate_range("2020-01-01", periods=600)
+    d, rng = [f"{x:%Y-%m-%d}" for x in days], np.random.default_rng(1)
+    spy, qqq, abc = (pd.Series(100 * np.cumprod(1 + rng.normal(m, .01, 600)), days) for m in (.0003, .0002, .001))
+    study = {"id": "s", "symbols": ["ABC"], "costs": "0", "periods": [{"name": "seen", "start": d[0], "end": d[299]}, {"name": "judged", "start": d[300], "end": d[-1]}]}
+    held, keep = [[d[0], 1.0]], {}
+    r = score.one(study, {"id": "A"}, [], held, lambda s: abc, spy, qqq=qqq, keep=keep)
+    assert r["cagr"] == pytest.approx(r["hold"], abs=1e-4) and r["qqq"] == pytest.approx(score._yearly(qqq.pct_change().fillna(0).to_numpy()), abs=1e-4)
+    assert len(r["spark"]) == score.POINTS and r["spark"][0] == 1 and r["spark"][-1] == pytest.approx(abc.iloc[-1] / abc.iloc[0], rel=1e-3) and r["years"][1] == 2      # 2022 has too few days to count
+    line = score._curve(*keep["A"])
+    assert line["from"] == d[0] and len(line["rule"]) == 600 and line["rule"][-1] == pytest.approx(abc.iloc[-1] / abc.iloc[0], rel=1e-3)
+    late = score.one(study, {"id": "A"}, [], held, lambda s: abc, spy, qqq=qqq.iloc[5:])
+    assert late["qqq"] is None and late["years_qqq"] is None and late["spy"] == r["spy"]                # QQQ did not trade yet on the first day
+    true = score._yearly(abc[d[300]:].pct_change().fillna(0).to_numpy())
+    own = lambda c: score.one(study, {"id": "A", "status": "judged", "verdict": "FAIL", "stats": {"cagr": c, "spy_cagr": .1}}, [], held, lambda s: abc, spy, qqq=qqq)
+    assert own(true + .002)["off"] is False and own(true + .05)["off"] is True and own(true)["spark"][-1] == pytest.approx(abc.iloc[-1] / abc.iloc[300], rel=1e-2)
+
+
+def test_versions_of_one_idea_are_one_family():
+    import pandas as pd
+    from study_review import score
+    rng, ix = np.random.default_rng(3), pd.bdate_range("2020-01-01", periods=400)
+    a, b = rng.normal(0, .01, 400), rng.normal(0, .01, 400)
+    keep = {k: (ix, g, None, None) for k, g in {"A": a, "A tighter stop": a * .8 + rng.normal(0, .002, 400), "B": b, "never traded": a * 0}.items()}
+    assert score.families(keep) == {"A": "A", "A tighter stop": "A", "B": "B", "never traded": "never traded"}
+    assert score.families({}) == {}
+
+
 # ---------------------------------------------------------------- intraday
 def minute_frame(days=3, seed=2, bars=39):
     rng = np.random.default_rng(seed)

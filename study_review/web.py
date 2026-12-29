@@ -23,7 +23,7 @@ except ImportError:
 
 STATIC = Path(__file__).resolve().parent / "static"
 PAGES = {"/studies": ("page.html", "text/html; charset=utf-8"), "/studies/app.js": ("app.js", "text/javascript; charset=utf-8"),
-         "/studies/chart.js": ("chart.js", "text/javascript; charset=utf-8"), "/studies/pages.js": ("pages.js", "text/javascript; charset=utf-8"), "/studies/plots.js": ("plots.js", "text/javascript; charset=utf-8"), "/studies/app.css": ("app.css", "text/css; charset=utf-8")}
+         "/studies/chart.js": ("chart.js", "text/javascript; charset=utf-8"), "/studies/pages.js": ("pages.js", "text/javascript; charset=utf-8"), "/studies/compare.js": ("compare.js", "text/javascript; charset=utf-8"), "/studies/plots.js": ("plots.js", "text/javascript; charset=utf-8"), "/studies/app.css": ("app.css", "text/css; charset=utf-8")}
 LOCAL = ("127.0.0.1", "localhost")
 WATCH_FRESH = 15            # seconds since the watcher's last sign of life
 Response = Tuple[bytes, str, int]
@@ -182,6 +182,11 @@ def _get(route: str, q: dict) -> Response:
         return _json({**state(), "studies": db.studies(), "notes": db.notes()})
     if route == "/api/studies/scores":
         return _json(score.rows())
+    if route == "/api/studies/market":
+        return _json(score.market())
+    if route == "/api/studies/curve":
+        c = score.curves(q["id"]).get(q["rule"])
+        return _json(c) if c else _json({"error": "no growth line for this rule"}, 404)
     if route == "/api/studies/paper":
         return _json(paper.tests())
     if route == "/api/studies/setup":

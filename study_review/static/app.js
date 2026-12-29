@@ -1,6 +1,7 @@
 // Study review page: studies list, one study (chart, trades, notes), notes inbox. All text goes in as textContent.
 import { Chart, steps, usd, pct, day, words, name, minutes, barName, lasted, span } from './chart.js';
-import { Growth, Trades, growth, summary, totals, tally, yearly } from './plots.js';
+import { Mini, Trades, growth, summary, totals, tally, yearly } from './plots.js';
+import { BASE, NAME, Versus, closeMap, comparePage, mark, market, pickButton, showPicks, startPicks, withDays } from './compare.js';
 import { ideasPage, paperPage, scoreHead, scoreTable, setupPage, standardPage } from './pages.js';
 
 const $ = (id) => document.getElementById(id);
@@ -9,7 +10,7 @@ const el = (tag, p = {}, ...kids) => { const e = document.createElement(tag); fo
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* storage blocked */ } } };
 const TAGS = ['Good', 'Bad', 'Missed'];
 const VALUE = { s5: 'Stretch from 5 EMA (ADR)', s10: 'Stretch from 10 EMA (ADR)', s20: 'Stretch from 20 EMA (ADR)', e5: '5 EMA ($)', e10: '10 EMA ($)', e20: '20 EMA ($)', lo: 'Lower band ($)', mid: 'Middle band ($)', up: 'Upper band ($)', s200: '200-day average ($)' };
-const S = { studies: [], notes: [], versions: {}, study: null, rule: null, sym: null, other: null, trade: null, date: null, errors: {}, watching: false, off: false, view: 'price', band: store.get('sr_band', 'rule'), byResult: false, agent: {}, suggested: 0, published: WEB };
+const S = { studies: [], notes: [], versions: {}, study: null, rule: null, sym: null, other: null, trade: null, date: null, errors: {}, watching: false, off: false, view: 'price', band: store.get('sr_band', 'rule'), byResult: false, agent: {}, suggested: 0, published: WEB, whole: true, mk: null };
 const F = { year: '', result: '', note: '', all: false, sort: ['entry_date', 1] };
 let chart = null, plot = null, mini = null, painters = [], lastNote = -1, token = 0;
 const drafts = store.get('sr_drafts', {});
@@ -110,6 +111,8 @@ const badge = (v) => (v ? el('span', { className: 'badge ' + (/FAIL/.test(v) ? '
 
 // ------------------------------------------------------------------ studies list
 const homeSort = ['date', -1]; let homeKind = '', homeText = '', scores = null, scoresAt = '', byStudy = false;
+/** Every rule's row, asked for once per version of the studies. */
+async function getScores() { const at = JSON.stringify(S.versions); if (!scores || scoresAt !== at) { const d = await api('scores'); scores = d; scoresAt = at; } return scores; }
 function home() {
   cls(false, true); $('crumbs').replaceChildren(); painters = []; document.title = WEB ? 'Backtests | Six7 Alpha' : 'Open Book';
   const box = el('div'), inbox = el('div'), found = el('span', { className: 'mute', role: 'status' }), inp = el('input', { type: 'search', placeholder: 'Find a study', 'aria-label': 'Find a study by name, idea or verdict', value: homeText });
@@ -127,11 +130,12 @@ function home() {
   inp.oninput = () => { homeText = inp.value; draw(); };
   draw(); painters.push(draw);
   // every rule next to SPY first; the list of studies is the other view
-  const top = el('div'), view = el('div'), at = JSON.stringify(S.versions), ctx = { el, sortable, badge, go, link }, studies = el('div', {}, el('div', { className: 'finder' }, inp, found), box); let failed = '';
-  const paint = () => { const ok = scores && scoresAt === at, seg = el('div', { className: 'seg views', role: 'group', 'aria-label': 'How to list the backtests' }, ...[[false, 'All rules against SPY'], [true, `By study (${S.studies.length})`]].map(([k, text]) => el('button', { type: 'button', 'aria-pressed': String(byStudy === k), textContent: text, onclick: () => { byStudy = k; paint(); } })));
+  const top = el('div'), view = el('div'), at = JSON.stringify(S.versions), ctx = { el, sortable, badge, go, link, store }, studies = el('div', {}, el('div', { className: 'finder' }, inp, found), box); let failed = '';
+  const paint = () => { const ok = scores && scoresAt === at, seg = el('div', { className: 'seg views', role: 'group', 'aria-label': 'How to list the backtests' }, ...[[false, 'All rules'], [true, `By study (${S.studies.length})`]].map(([k, text]) => el('button', { type: 'button', 'aria-pressed': String(byStudy === k), textContent: text, onclick: () => { byStudy = k; paint(); } })));
     const kinds = mixed ? el('div', { className: 'seg views', role: 'group', 'aria-label': 'Swing or intraday' }, ...[['', 'All', 'Every study'], ['swing', 'Swing', `Held for days or longer, tested on daily bars (${S.studies.length - nIntra} studies)`], ['intraday', 'Intraday', `Bought and sold on minute bars (${nIntra} ${nIntra === 1 ? 'study' : 'studies'})`]].map(([k, text, title]) => el('button', { type: 'button', 'aria-pressed': String(homeKind === k), title, textContent: text, onclick: () => { homeKind = k; draw(); paint(); } }))) : null;
-    top.replaceChildren(...(ok ? [scoreHead(ctx, scores)] : []), el('div', { className: 'switches' }, ...[seg, kinds].filter(Boolean))); view.replaceChildren(byStudy ? studies : ok ? scoreTable(ctx, { ...scores, rows: scores.rows.filter((r) => ofKind(!!r.minutes)) }, homeKind) : failed ? el('div', {}, el('p', { className: 'mute', textContent: failed }), studies) : el('p', { className: 'pad mute', role: 'status', textContent: 'Working out every rule against SPY. After a new study this can take a minute.' })); };
-  if (S.studies.length) { paint(); if (scoresAt !== at) api('scores').then((d) => { scores = d; scoresAt = at; }, (e) => { failed = `The comparison with SPY could not be loaded (${e.message}).`; }).then(() => { if (view.isConnected) paint(); }); } else view.append(box);
+    const base = !byStudy && ok && scores.rows.some((r) => r.qqq != null) ? el('div', { className: 'seg views', role: 'group', 'aria-label': 'Compare with' }, ...['spy', 'qqq'].map((k) => el('button', { type: 'button', 'aria-pressed': String(BASE.k === k), textContent: `Against ${NAME[k]}`, title: `Compare every rule with holding ${NAME[k]} over the same days`, onclick: () => { BASE.k = k; store.set('sr_base', k); paint(); } }))) : null;
+    closeMap(); top.replaceChildren(...(ok ? [scoreHead(ctx, scores)] : []), el('div', { className: 'switches' }, ...[seg, base, kinds].filter(Boolean))); view.replaceChildren(byStudy ? studies : ok ? scoreTable(ctx, { ...scores, rows: scores.rows.filter((r) => ofKind(!!r.minutes)) }, homeKind) : failed ? el('div', {}, el('p', { className: 'mute', textContent: failed }), studies) : el('p', { className: 'pad mute', role: 'status', textContent: 'Working out every rule against SPY. After a new study this can take a minute.' })); };
+  if (S.studies.length) { paint(); if (scoresAt !== at) getScores().then(() => {}, (e) => { failed = `The comparison with SPY could not be loaded (${e.message}).`; }).then(() => { if (view.isConnected) paint(); }); } else view.append(box);
   $('app').replaceChildren(el('div', { className: OWNER ? 'home' : 'home one' }, el('div', {}, el('div', { className: 'title' }, el('h1', { textContent: WEB ? 'Backtests' : 'Studies' }), WEB && !OWNER ? el('button', { type: 'button', className: 'go', textContent: 'Add an idea', onclick: () => go('#/new-idea') }) : null), el('p', { className: 'lead', textContent: !WEB ? 'Every rule you tested, next to simply holding SPY. Click a rule to see each buy and sell on the chart.' : 'Every trading rule we tested, next to simply holding SPY. Click a rule to see each buy and sell on the chart.' }), el('p', {}, el('a', { href: '#/standard', textContent: 'What a rule must do to pass' }), ': it has to beat holding SPY, not just make money.'), top, view), OWNER ? el('div', {}, el('h1', { textContent: 'Your notes' }), inbox) : S.notes.length ? el('div', { className: 'talks' }, inbox) : null));
 }
 
@@ -152,7 +156,7 @@ async function openStudy(sid, rid, sym, kind, date) {
   Object.assign(S, { study, rule, sym }); document.title = `${meta.name}: ${study.title}${WEB ? ' | Six7 Alpha' : ''}`; S.bars = newBars ? bars : S.bars; if (kind) S.view = 'price';
   if (fresh || newRule || !$('chartbox')) { const v = chart && !newBars ? [...chart.view] : null, old = chart && chart.d; shell(); if (!newBars) { chart.setBars(old); chart.view = v; } }
   if (newBars) chart.setBars(bars);
-  if (fresh || newRule) S.show = pickLines(meta);
+  if (fresh || newRule) { S.show = pickLines(meta); S.line = null; loadLines(); }
   S.date = kind === 'day' ? date : null; S.trade = kind === 'trade' ? rule.trades.find((t) => t.symbol === sym && t.entry_date === date) || null : null;
   const gone = kind === 'trade' && !S.trade;
   crumbs(); stats(); tools(); overlay(); if (S.trade) chart.focus(S.trade); else if (S.date || gone) chart.focusDay(date, true); else { chart.sel = chart.selDay = null; if (newBars || newRule) chart.reach(symTrades()); chart.draw(); }
@@ -191,19 +195,40 @@ function band() {
   const lv = [...L.buy.filter((x) => x[0] === ema).map((x) => (x[1] === 'own' ? { k: -1, own: true, side: 'buy' } : { k: x[1], side: 'buy' })), ...L.sell.filter((x) => x[0] === ema).map((x) => ({ k: x[1], side: 'sell' }))];
   return { ema, days: n, levels: lv.length ? lv : [-2, -1, 0, 1, 2].map((k) => ({ k, side: null })) };
 }
+/** SPY, QQQ and the line of the whole rule come after the chart, so a slow answer never holds up the page. */
+async function loadLines() {
+  const id = S.study.id, rule = S.rule.id, m = await market(api, JSON.stringify(S.versions)), line = await lineOf(rule, m); if (!S.study || S.study.id !== id || S.rule.id !== rule || !chart) return;
+  S.mk = m; S.line = line; stats(); if (S.view === 'growth') view(); if (!S.trade && !S.date) side(null);
+}
+const lineOf = async (rule, m) => { const c = m.dates.length ? await api('curve?' + q({ id: S.study.id, rule })).catch(() => null) : null; return c && withDays(c, m); };
+/** Rules on several stocks: the money split evenly over all of them, as in the list of rules. */
+const stocks = () => (S.rule.position ? 1 : new Set(S.rule.trades.map((t) => t.symbol)).size), stocksMany = () => stocks() > 1, together = () => stocksMany() && S.whole && !!S.line;
+const SHOWN = { spy: true, qqq: true, hold: false, ...store.get('sr_lines', {}) };
+/** The lines of the growth chart: the rule, a compared rule, then what doing nothing would have made. */
+function growthLines() {
+  const all = together(), own = all ? null : grow(S.rule), old = !all && S.line && !stocksMany() && own.dates[0] < S.mk.dates[0], g = all || old ? S.line : own, m = ruleMeta(S.rule.id), o = S.other && (all || old ? S.otherLine : grow(S.other)), at0 = o && g.dates.indexOf(o.dates[0]);
+  const lines = [{ id: 'rule', name: m.name, col: 'buy', w: 2.2, vals: g.rule }, ...(o && at0 === 0 && o.dates.length === g.dates.length ? [{ id: 'other', name: ruleMeta(S.other.id).name, col: 'l3', w: 1.8, vals: o.rule }] : [])], idle = S.mk ? ['spy', 'qqq'].map((k) => mark(S.mk, k, g.dates)).filter(Boolean) : [];
+  return { g, all, old, lines, idle: [...idle, { id: 'hold', name: all ? `Hold all ${stocks()}` : `Hold ${S.sym}`, col: 'ind1', w: 1.4, dash: [1.5, 3], vals: g.hold }] };
+}
 const VIEWS = [['price', 'Price'], ['growth', 'Growth of $1'], ['trades', 'All trades']];
 const grow = (r) => growth(S.study, r, S.sym, S.bars);
+function growthTools() {
+  const { idle, old } = growthLines(), n = stocks(), own = S.line && S.line.own, tick = (l) => el('label', {}, el('input', { type: 'checkbox', checked: SHOWN[l.id], onchange: (e) => { SHOWN[l.id] = e.target.checked; store.set('sr_lines', SHOWN); view(); } }), l.name);
+  return [...(n > 1 && S.line ? [el('span', { className: 'seg', role: 'group', 'aria-label': 'Which stocks' }, ...[[true, `All ${n} stocks`], [false, `Only ${S.sym}`]].map(([k, t]) => el('button', { type: 'button', textContent: t, 'aria-pressed': String(S.whole === k), onclick: () => { S.whole = k; view(); } })))] : []), ...idle.map(tick), pickButton({ el, store, go }, { study: S.study.id, rule: S.rule.id, name: ruleMeta(S.rule.id).name }),
+    el('span', { className: 'mute', textContent: `After costs. Idle cash earns nothing.${old ? ' Starts in 1993, with SPY.' : ''}${idle.some((l) => l.id === 'spy') && !idle.some((l) => l.id === 'qqq') ? ' QQQ started in March 1999, after the first day here.' : ''}${own != null ? ` Worked out from the trades: the study's own result, ${pct(own)} a year on the judged days, is a little different.` : ''}` })];
+}
 function toView(v) { S.view = v; view(); }
 /** Price chart, growth line, or one bar per trade: same box, one at a time. */
 function view() {
   const v = S.view, m = ruleMeta(S.rule.id), price = v === 'price';
   $('vtools').replaceChildren(el('span', { className: 'seg', role: 'group', 'aria-label': 'Chart' }, ...VIEWS.map(([k, t]) => el('button', { type: 'button', textContent: t, 'aria-pressed': String(k === v), onclick: () => toView(k) }))),
     ...(v === 'trades' ? [el('label', {}, el('input', { type: 'checkbox', checked: S.byResult, onchange: (e) => { S.byResult = e.target.checked; view(); } }), 'Worst to best'), el('span', { className: 'mute', textContent: 'One bar per trade, after costs. The filters below the chart apply here too.' })] : []),
-    ...(v === 'growth' ? [el('span', { className: 'mute', textContent: `${S.sym}, after costs. Idle cash earns nothing and borrowing is free here, so the study's own yearly figures can differ a little.` })] : []));
+    ...(v === 'growth' ? growthTools() : []));
+  $('left').classList.toggle('tall', v === 'growth');
   $('ctools').hidden = !price; $('chartbox').hidden = !price; $('altbox').hidden = price;
   if (price) { if (plot) plot.destroy(); plot = null; return; }
-  const Kind = v === 'growth' ? Growth : Trades; if (!(plot instanceof Kind)) { if (plot) plot.destroy(); plot = v === 'growth' ? new Growth($('altbox'), false, (d) => { d = chart.d.dates[chart.idx(d)] || d; S.view = 'price'; go(link(S.study.id, S.rule.id, S.sym, 'day', d)); if (S.date === d) view(); }) : new Trades($('altbox'), openTrade); }
-  if (v === 'growth') { const g = grow(S.rule), a = summary(g.rule), b = summary(g.hold); plot.set(g, { name: m.name, hold: `Buy and hold ${S.sym}`, periods: S.study.periods, other: S.other && grow(S.other), otherName: S.other && ruleMeta(S.other.id).name, label: `Growth of $1 in ${m.name}: ${yearly(a)}, largest drop ${pct(a.dd)}. Buy and hold: ${yearly(b)}, largest drop ${pct(b.dd)}.` }); }
+  const Kind = v === 'growth' ? Versus : Trades; if (!(plot instanceof Kind)) { if (plot) plot.destroy(); plot = v === 'growth' ? new Versus($('altbox'), (d) => { d = chart.d.dates[chart.idx(d)] || d; S.view = 'price'; go(link(S.study.id, S.rule.id, S.sym, 'day', d)); if (S.date === d) view(); }) : new Trades($('altbox'), openTrade); }
+  if (v === 'growth') { const { g, lines, idle } = growthLines(), all = [...lines, ...idle.filter((l) => SHOWN[l.id])]; plot.set({ dates: g.dates, lines: all, periods: S.study.periods, label: `Growth of $1. ${all.map((l) => { const x = summary(l.vals); return `${l.name}: ${yearly(x)}, largest drop ${pct(x.dd)}`; }).join('. ')}.` }); }
   else plot.set(shown, S.trade, S.byResult, `Result of each of ${shown.length} trades. The table below lists the same trades.`);
 }
 const openTrade = (t) => { S.view = 'price'; const h = link(S.study.id, S.rule.id, t.symbol, 'trade', t.entry_date); if (location.hash === h) route(); else location.hash = h; };
@@ -214,7 +239,7 @@ function crumbs() {
   const m = ruleMeta(S.rule.id), y = S.study.symbols;
   $('crumbs').replaceChildren(el('span', { className: 'mute', textContent: S.study.title }), ...(minutes(S.study) ? [el('span', { className: 'badge kind', textContent: `Intraday, ${barName(minutes(S.study))} bars`, title: 'Times are New York time, the start of each bar' })] : []), el('button', { type: 'button', id: 'ruleb', textContent: `${m.name}  \u25be`, title: 'Choose a rule', onclick: () => ruleTable('Rules in this study', (r) => { $('dlg').close(); go(link(S.study.id, r.id, S.sym)); }) }),
     badge(m.verdict || m.status), ...(y.length > 1 ? [y.length < 9 ? el('span', { className: 'seg' }, ...y.map((s) => el('button', { type: 'button', textContent: s, 'aria-pressed': String(s === S.sym), onclick: () => go(link(S.study.id, S.rule.id, s)) }))) : el('select', { 'aria-label': 'Stock', onchange: (e) => go(link(S.study.id, S.rule.id, e.target.value)) }, ...y.map((s) => el('option', { textContent: s, selected: s === S.sym })))] : []),
-    el('button', { type: 'button', textContent: S.other ? `Compared with ${ruleMeta(S.other.id).name}` : 'Compare', onclick: () => ruleTable('Compare with', async (r) => { $('dlg').close(); try { S.other = r.id === S.rule.id ? null : await api('rule?' + q({ id: S.study.id, rule: r.id })); } catch (e) { fail(e); } crumbs(); stats(); tools(); overlay(); view(); }) }),
+    el('button', { type: 'button', textContent: S.other ? `Compared with ${ruleMeta(S.other.id).name}` : 'Compare', onclick: () => ruleTable('Compare with', async (r) => { $('dlg').close(); try { S.other = r.id === S.rule.id ? null : await api('rule?' + q({ id: S.study.id, rule: r.id })); S.otherLine = S.other && S.mk ? await lineOf(r.id, S.mk) : null; } catch (e) { fail(e); } crumbs(); stats(); tools(); overlay(); view(); }) }),
     ...(S.other ? [el('button', { type: 'button', textContent: 'Stop comparing', onclick: () => { S.other = null; crumbs(); stats(); tools(); overlay(); view(); } })] : []));
   const w = words(S.rule.trades[0] || { side: 'long' }), sh = w[0] === 'Short', p = (k, v) => (v ? el('span', {}, el('b', { textContent: k + ' ' }), v) : null);
   $('rulebar').replaceChildren(...[p(sh ? 'Short:' : 'Buy:', m.buy_text), p(sh ? 'Cover:' : 'Sell:', m.sell_text), p('Stop:', m.stop_text), el('span', { className: 'mfilter' + (marketFilter(m).on ? ' on' : '') }, el('b', { textContent: 'Market filter: ' }), marketFilter(m).text)].filter(Boolean));
@@ -229,12 +254,14 @@ function years(g, after) {
   const P = S.study.periods || []; if (P.length < 2) return el('span', { textContent: yrs(g.dates[0], g.dates[g.dates.length - 1]) });
   return el('span', { className: 'seg', role: 'group', 'aria-label': 'Years' }, ...[['', 'All', yrs(P[0].start, P[P.length - 1].end)], ...P.map((x) => [x.name, /^\d/.test(x.name) ? '' : x.name[0].toUpperCase() + x.name.slice(1), yrs(x.start, x.end), x.note])].map(([k, t, y, note]) => el('button', { type: 'button', textContent: `${t} ${y}`.trim(), title: note || '', 'aria-pressed': String((period().name || '') === k), onclick: () => { S.span = k; after(); } })));
 }
+/** A rule that only has a result in words: no trades to show and no steps. */
+const wordsOnly = () => !S.rule.trades.length && !S.rule.position;
 /** Overall numbers of the chosen rule, always on screen: against buy and hold, and the compared rule if there is one. */
 function stats() {
   const st = ruleMeta(S.rule.id).stats, g = grow(S.rule), p = period(), mine = (r) => r.trades.filter((t) => t.symbol === S.sym);
   const names = new Set(S.rule.trades.map((t) => t.symbol)).size, all = names > 1 && !S.rule.position;
-  const rows = [...(all ? [[`${ruleMeta(S.rule.id).name}, all ${names} stocks`, 'buy', tally(S.rule.trades, p.start, p.end)]] : []), [all ? `Only ${S.sym}` : ruleMeta(S.rule.id).name, 'buy', totals(g, 'rule', p.start, p.end, mine(S.rule))], [`Buy and hold ${S.sym}`, 'ind1', totals(g, 'hold', p.start, p.end)], ...(S.other ? [[ruleMeta(S.other.id).name, 'mute', totals(grow(S.other), 'rule', p.start, p.end, mine(S.other))]] : [])];
-  $('stats').replaceChildren(el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, years(g, stats)), ...NUMBERS.map(([, h, , title]) => el('th', { className: 'r', textContent: h, title })))), el('tbody', {}, ...rows.map(([h, col, x], i) => el('tr', { className: i ? '' : 'main' }, el('td', {}, el('i', { className: 'dot', style: `background:var(--${col})` }), h), ...NUMBERS.map(([, , f]) => { const v = f(x); return el('td', { className: 'r' + (v[0] === '\u2212' ? ' neg' : ''), textContent: v }); }))))), el('p', { className: 'mute', textContent: `After costs. ${all ? 'The first line counts every trade of the rule, the others' : 'Only'} ${S.sym}. Idle cash earns nothing here, so the study's own yearly return and Sharpe can differ a little.${st && st.cagr != null && st.n == null && S.rule.trades.length ? ' This rule changes how much it holds: the trades are those changes, not its whole result.' : ''}` }));
+  const rows = wordsOnly() ? [[ruleMeta(S.rule.id).name, 'buy', { n: st && st.n, win: st && st.win, mean: st && st.mean }]] : [...(all ? [[`${ruleMeta(S.rule.id).name}, all ${names} stocks`, 'buy', { ...(S.line ? totals(S.line, 'rule', p.start, p.end) : {}), ...tally(S.rule.trades, p.start, p.end) }]] : []), [all ? `Only ${S.sym}` : ruleMeta(S.rule.id).name, 'buy', totals(g, 'rule', p.start, p.end, mine(S.rule))], [`Buy and hold ${S.sym}`, 'ind1', totals(g, 'hold', p.start, p.end)], ...['spy', 'qqq'].map((k) => [k, S.mk && mark(S.mk, k, g.dates)]).filter((x) => x[1]).map(([k, l]) => [`Hold ${NAME[k]}`, 'mute', totals({ dates: g.dates, hold: l.vals }, 'hold', p.start, p.end)]), ...(S.other ? [[ruleMeta(S.other.id).name, 'l3', totals(grow(S.other), 'rule', p.start, p.end, mine(S.other))]] : [])];
+  $('stats').replaceChildren(el('table', {}, el('thead', {}, el('tr', {}, el('th', {}, wordsOnly() ? '' : years(g, stats)), ...NUMBERS.map(([, h, , title]) => el('th', { className: 'r', textContent: h, title })))), el('tbody', {}, ...rows.map(([h, col, x], i) => el('tr', { className: i ? '' : 'main' }, el('td', {}, el('i', { className: 'dot', style: `background:var(--${col})` }), h), ...NUMBERS.map(([, , f]) => { const v = f(x); return el('td', { className: 'r' + (v[0] === '\u2212' ? ' neg' : ''), textContent: v }); }))))), el('p', { className: 'mute', textContent: wordsOnly() ? 'After costs. This rule has a written result only, so its trades are not on the chart.' : `After costs. ${!all ? '' : S.line ? `The first line splits the money evenly over the ${names} stocks, the second is only ${S.sym}. ` : `The first line counts every trade of the rule, the second only those in ${S.sym}. `}${S.mk && mark(S.mk, 'spy', g.dates) ? 'SPY and QQQ over the same days, with dividends.' : ''} Idle cash earns nothing here, so the study's own yearly return and Sharpe can differ a little.${st && st.cagr != null && st.n == null && S.rule.trades.length ? ' This rule changes how much it holds: the trades are those changes, not its whole result.' : ''}` }));
 }
 /** The same numbers for every rule of the study on the chosen stock: rule id -> period name ('' = all years) -> totals. Kept until the stock or the study changes. */
 let sums = null;
@@ -311,7 +338,7 @@ function table() {
   const top = $('tbl').scrollTop, dec = minutes(S.study) ? 2 : 1, w = words(S.rule.trades[0] || { side: 'long' });
   $('tbl').replaceChildren(S.rule.trades.length ? sortable([['entry_date', w[0] === 'Short' ? 'Shorted' : 'Bought', (t) => t.entry_date, (t) => day(t.entry_date) + (t.side === 'trim' ? ' (trim)' : '')], ...(F.all ? [['symbol', 'Stock', (t) => t.symbol, (t) => t.symbol]] : []), ['net_return', 'Result', (t) => t.net_return, (t) => pct(t.net_return, dec), 1], ...[['worst_dip', 'Worst dip'], ['best_gain', 'Best gain']].filter(([k]) => S.rule.trades.some((t) => t[k] != null)).map(([k, h]) => [k, h, (t) => t[k], (t) => (t[k] == null ? '' : pct(t[k], dec)), 1]), minutes(S.study) ? ['days', 'Held', (t) => (t.exit_date ? (t.days || 0) * 1e4 + Date.parse(t.exit_date.replace(' ', 'T')) / 6e4 - Date.parse(t.entry_date.replace(' ', 'T')) / 6e4 : 1e9), lasted, 1] : ['days', 'Days', (t) => t.days, (t) => String(t.days ?? ''), 1],
     ['exit_date', w[0] === 'Short' ? 'Covered' : 'Sold', (t) => t.exit_date || '9999', (t) => (t.exit_date ? day(t.exit_date) : 'still open')], ['exit_why', w[0] === 'Short' ? 'Why covered' : 'Why sold', (t) => t.exit_why, (t) => t.exit_why || '', 0, 1], ['period', 'Period', (t) => t.period, (t) => t.period || ''], ...(!OWNER && !shown.some(note) ? [] : [['note', OWNER ? 'Your note' : 'Discussion', (t) => note(t) || null, (t) => { const x = note(t); return x ? el('span', { className: 'pen', textContent: x.length > 60 ? x.slice(0, 60) + '...' : x }) : ''; }, 0, 1]])],
-  shown, F.sort, openTrade, table, (t) => t === S.trade, MANY) : el('p', { className: 'pad mute', textContent: 'This rule moves in steps, so it has no separate trades. The strip under the chart shows how much it held' + (OWNER ? '; click any day to leave a note.' : '.') }));
+  shown, F.sort, openTrade, table, (t) => t === S.trade, MANY) : el('p', { className: 'pad mute', textContent: wordsOnly() ? 'No list of trades for this rule. Its result is under "What the test found".' : 'This rule moves in steps, so it has no separate trades. The strip under the chart shows how much it held' + (OWNER ? '; click any day to leave a note.' : '.') }));
   $('tbl').scrollTop = top;
 }
 
@@ -343,25 +370,26 @@ function side(gone) {
   const mb = el('button', { type: 'button', className: 'mini', 'aria-label': 'Open the growth chart', onclick: () => toView('growth') }), g = grow(S.rule), ga = summary(g.rule), gb = summary(g.hold);
   const about = sec('About the study', el('p', { className: 'mute', textContent: `${S.study.idea || ''} ${S.study.verdict || ''}. Costs: ${S.study.costs || 'not recorded'}. Fills: ${S.study.fills || 'not recorded'}.` }), S.study.standard_note ? el('p', { className: 'warn', textContent: S.study.standard_note }) : null, S.study.tries ? el('p', {}, `Versions tried so far, failed ones included: ${S.study.tries}. `, el('a', { href: '#/standard', textContent: 'How a rule passes' })) : null);
   put(sec(m.name, el('p', { className: 'mute', textContent: `Pick a trade in the table or on the chart, or click any ${minutes(S.study) ? 'bar' : 'day'}${OWNER ? ' to leave a note there' : ''}.` })),
-    sec(`Growth of $1 in ${S.sym}, ${yrs(g.dates[0], g.dates[g.dates.length - 1])}`, mb, el('table', { className: 'vals' }, el('thead', {}, el('tr', {}, el('th', { textContent: '' }), el('th', { className: 'r', textContent: ga.cagr == null ? 'In all' : 'A year' }), el('th', { className: 'r', textContent: 'Largest drop' }))), el('tbody', {}, ...[['This rule', ga, 'buy'], ['Buy and hold', gb, 'ind1']].map(([h, x, col]) => el('tr', {}, el('td', {}, el('i', { className: 'dot', style: `background:var(--${col})` }), h), el('td', { className: 'r', textContent: pct(x.cagr == null ? x.end - 1 : x.cagr) }), el('td', { className: 'r', textContent: pct(x.dd) })))))), ...(m.finding ? [sec('What the test found', el('p', { textContent: m.finding }))] : []),
+    wordsOnly() ? null : sec(`Growth of $1 in ${S.sym}, ${yrs(g.dates[0], g.dates[g.dates.length - 1])}`, mb, el('table', { className: 'vals' }, el('thead', {}, el('tr', {}, el('th', { textContent: '' }), el('th', { className: 'r', textContent: ga.cagr == null ? 'In all' : 'A year' }), el('th', { className: 'r', textContent: 'Largest drop' }))), el('tbody', {}, ...[['This rule', ga, 'buy'], ['Buy and hold', gb, 'ind1']].map(([h, x, col]) => el('tr', {}, el('td', {}, el('i', { className: 'dot', style: `background:var(--${col})` }), h), el('td', { className: 'r', textContent: pct(x.cagr == null ? x.end - 1 : x.cagr) }), el('td', { className: 'r', textContent: pct(x.dd) })))))), ...(m.finding ? [sec('What the test found', el('p', { textContent: m.finding }))] : []),
     ...(m.stats && (st.cagr != null || st.mean != null) ? [sec((S.study.periods || []).some((x) => x.name === 'judged') ? `Test result, ${(S.study.periods.find((x) => x.name === 'judged')).start.slice(0, 4)} on` : 'Test result', kv(['Verdict', m.verdict], ['Made money', st.cagr == null ? null : `${st.cagr > 0 ? 'Yes' : 'No'}, ${P(st.cagr)} a year`], ['Beat holding SPY', st.spy_cagr == null ? null : `${st.cagr > st.spy_cagr ? 'Yes' : 'No'}, SPY made ${P(st.spy_cagr)} a year`], ['Better than SPY for the risk', st.spy_sharpe == null ? null : `${st.sharpe > st.spy_sharpe ? 'Yes' : 'No'}, Sharpe ${st.sharpe.toFixed(2)} against ${st.spy_sharpe.toFixed(2)}`], ['Trades', st.n], ['Average trade', P(st.mean, 2)], ['Against similar trades', P(st.edge, 2)], ['Won', st.win == null ? null : Math.round(st.win * 100) + '%'], ['Yearly return', st.spy_cagr == null ? P(st.cagr) : null], ['Holding the same stocks, yearly', P(st.hold_cagr)], ['Same exposure, no timing', P(st.matched_cagr)], ['Sharpe', st.sharpe == null ? null : st.sharpe.toFixed(2)], ['Sharpe of holding the same stocks', st.hold_sharpe == null ? null : st.hold_sharpe.toFixed(2)], ['Largest drop', P(st.dd)], ['p-value (lower is better)', st.p == null ? null : st.p.toFixed(3)]))] : m.status === 'exploration' ? [el('p', { className: 'warn', textContent: 'Exploration only: looked at while choosing rules, never judged.' })] : []),
     sec('Notes on this rule', threadBox(at('rule'), 'What should this rule do differently?')), ...[...threads().values()].filter((x) => x.at.study_id === S.study.id && x.at.scope === 'rule' && x.at.rule_id === S.rule.id && x.at.symbol).map((x) => sec(`Notes on ${x.at.symbol} ${x.at.date}`, threadBox(x.at, 'Reply'))),
     about, sec('Notes on the whole study', ...[...threads().values()].filter((x) => x.at.study_id === S.study.id && x.at.scope === 'study' && x.at.date).map((x) => threadBox(x.at, 'Reply')), threadBox(at('study', { rule_id: '' }), 'What do you think of the study?')));
-  mini = new Growth(mb, true, () => {}); mini.set(g, { name: m.name, hold: 'Buy and hold', label: 'Growth of the rule against buy and hold' });
+  if (!wordsOnly()) (mini = new Mini(mb)).set([{ vals: g.hold, col: 'ind1', w: 1.4 }, ...['spy', 'qqq'].map((k) => S.mk && mark(S.mk, k, g.dates)).filter(Boolean), { vals: g.rule, col: 'buy', w: 2.2 }], 'Growth of the rule against buy and hold, SPY and QQQ');
   return undefined;
 }
 function step(n) { if (!shown.length) return; const i = shown.indexOf(S.trade); openTrade(shown[i < 0 ? (n > 0 ? 0 : shown.length - 1) : Math.min(Math.max(i + n, 0), shown.length - 1)]); }
 
 // ------------------------------------------------------------------ start, address, keys, live updates
-async function extra(which) {
-  const me = ++token; if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; cls(false); painters = []; $('crumbs').replaceChildren(); document.title = { setup: 'Set up', standard: 'Our standard', paper: 'Paper tests' }[which] || 'Add an idea';
-  const ctx = { sortable, badge, el, api, S, WEB, OWNER, USER, REPO, threads, threadBox, painters, save, when, link, go, store, fail, badges, reloadNotes, reload: load, published: () => (WEB ? OWNER : S.published) };
+async function extra(which, rest = []) {
+  const me = ++token; closeMap(); if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; cls(false); painters = []; $('crumbs').replaceChildren(); document.title = { setup: 'Set up', standard: 'Our standard', paper: 'Paper tests', compare: 'Compare rules' }[which] || 'Add an idea';
+  const ctx = { sortable, badge, el, api, S, WEB, OWNER, USER, REPO, threads, threadBox, painters, save, when, link, go, store, fail, badges, reloadNotes, reload: load, q, scores: getScores, published: () => (WEB ? OWNER : S.published) };
   if (!WEB && which === 'new-idea') { try { S.published = (await api('setup')).published; } catch (e) { /* the page works without it */ } }
-  const page = which === 'setup' ? await setupPage(ctx) : which === 'standard' ? standardPage(ctx) : which === 'paper' ? await paperPage(ctx) : ideasPage(ctx); if (me === token) { $('app').replaceChildren(page); badges(); }
+  const page = which === 'setup' ? await setupPage(ctx) : which === 'standard' ? standardPage(ctx) : which === 'paper' ? await paperPage(ctx) : which === 'compare' ? await comparePage(ctx, rest, JSON.stringify(S.versions)) : ideasPage(ctx); if (me === token) { plot = page.plot || null; $('app').replaceChildren(page); badges(); } else if (page.plot) page.plot.destroy();
 }
 async function route() {
   const p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
-  try { if (p[0] === 'new-idea' || p[0] === 'standard' || (['setup', 'paper'].includes(p[0]) && !WEB)) await extra(p[0]); else if (p[0]) await openStudy(...p); else { token++; if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; home(); badges(); } } catch (e) { fail(e); if (!chart && p[0]) notice(`Could not open this: ${e.message}`, '#/'); }
+  closeMap(); showPicks({ el, store, go });
+  try { if (p[0] === 'compare') await extra('compare', p.slice(1)); else if (p[0] === 'new-idea' || p[0] === 'standard' || (['setup', 'paper'].includes(p[0]) && !WEB)) await extra(p[0]); else if (p[0]) await openStudy(...p); else { token++; if (chart) chart.destroy(); if (plot) plot.destroy(); chart = plot = null; S.study = null; home(); badges(); } } catch (e) { fail(e); if (!chart && p[0]) notice(`Could not open this: ${e.message}`, '#/'); }
 }
 async function load() { const j = await api('list'); Object.assign(S, { studies: j.studies, notes: j.notes, versions: j.versions, errors: j.errors, watching: j.watching, agent: j.agent || {}, suggested: j.suggested || 0, published: WEB || !!j.published, standard: j.standard || null, off: false }); lastNote = j.last_note; }
 let tick = 0;
@@ -385,4 +413,6 @@ $('dlgx').onclick = () => $('dlg').close();
 if (!WEB) $('theme').onclick = () => { const r = document.documentElement, dark = r.dataset.theme ? r.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches; r.dataset.theme = dark ? 'light' : 'dark'; try { localStorage.setItem('sr_theme', r.dataset.theme); } catch (e) { /* storage blocked */ } if (chart) chart.draw(); if (plot) plot.draw(); if (mini) mini.draw(); };
 document.addEventListener('s7:theme', () => { if (plot) plot.draw(); if (mini) mini.draw(); });
 paintBars();
+if (store.get('sr_base', 'spy') === 'qqq') BASE.k = 'qqq';
+startPicks({ el, store, go }, ROOT);
 load().then(() => { if (!WEB && !S.studies.length && !location.hash) location.hash = '#/setup'; return route(); }).catch( (e) => { fail(e); $('app').replaceChildren(el('p', { className: 'pad', textContent: `Could not load the studies: ${e.message}` })); }).then(() => setInterval(poll, WEB ? (OWNER ? 15000 : 300000) : 4000));

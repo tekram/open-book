@@ -17,13 +17,13 @@ See it in use at [six7alpha.com/studies](https://www.six7alpha.com/studies), whe
 
 ![The rules of one study in a table, with verdict, yearly return, largest drop, Sharpe and trades](docs/rules.png)
 
-**Growth of $1 against simply holding.** Light or dark.
+**Growth of $1 next to SPY and QQQ.** With the falls from the high and the result of each year, so one lucky year cannot hide. Light or dark.
 
-![A rule's growth of one dollar from 2000 to 2026 against buying and holding QQQ, in the dark theme](docs/growth-dark.png)
+![A rule's growth of one dollar next to SPY and QQQ, its falls from the high and a bar for each year, in the dark theme](docs/growth-dark.png)
 
-**Every rule against simply holding SPY.** The first page lists them all. Three of our studies come with the download.
+**A map of every rule against SPY or QQQ.** Up: made more. Right: fell less. Below it are the rules worth a closer look, with the catch of each one, and similar rules counted as one idea. Pick up to four rules, also from different studies, to see them on one chart. Three of our studies come with the download.
 
-![All rules in one table with their yearly return next to SPY, verdict, largest drop and trades](docs/studies.png)
+![Every rule as a dot on a map against SPY, and cards with small growth charts of the rules worth a closer look](docs/studies.png)
 
 ## How it works
 
@@ -35,10 +35,11 @@ See it in use at [six7alpha.com/studies](https://www.six7alpha.com/studies), whe
 
 ## What our own tests found
 
-We tested 459 rules in 20 studies. **82 made more a year than holding SPY, and 0 of the 159 that took the full test passed it.** 457 rules could be compared with SPY. 66 of the 82 never took the full test: many were picked on the same years they are measured on. Making more is not the same as passing.
+We tested 565 rules in 21 studies. **82 made more a year than holding SPY, and 0 of the 159 that took the full test passed it.** 457 rules could be compared with SPY. 66 of the 82 never took the full test: many were picked on the same years they are measured on. Making more is not the same as passing.
 
 | Study | Rules | Made more than SPY | Took the full test | Passed |
 |---|---:|---:|---:|---:|
+| [Buying the bounce during the day, on 10-minute bars](https://www.six7alpha.com/studies#/bb_reclaim_10m) | 106 | 0 | 0 | 0 |
 | [Extreme drops below the 10 and 20 EMA in the most traded stocks](https://www.six7alpha.com/studies#/extreme_stretch) | 7 | 0 | 4 | 0 |
 | [Own once-or-twice-a-year extremes below the 5, 10 and 20 EMA in the 30 most traded stocks](https://www.six7alpha.com/studies#/extreme_touch_liquid) | 7 | 0 | 4 | 0 |
 | [Weekly base breakout after a run-up](https://www.six7alpha.com/studies#/weekly_base_breakout) | 3 | 0 | 3 | 0 |
