@@ -235,10 +235,15 @@ const openTrade = (t) => { S.view = 'price'; const h = link(S.study.id, S.rule.i
 
 /** What the rule asks of the whole market before it buys, worked out by the server (db.market_filter). */
 const marketFilter = (m) => m.market || { text: m.filter_text || 'not named by this study', on: !!m.filter_text && !/^none\b/i.test(m.filter_text) };
+/** The page draws one stock at a time, but a rule is tested on many: say so next to the stock. */
+function oneOf() {
+  const n = new Set(S.rule.trades.map((t) => t.symbol)); if (n.size < 2) return [];
+  return [el('span', { className: 'mute', textContent: n.has(S.sym) ? `1 of the ${n.size} stocks this rule traded` : `not traded by this rule, which traded ${n.size} others`, title: 'The chart shows one stock at a time. The first line of the table counts all of them' })];
+}
 function crumbs() {
   const m = ruleMeta(S.rule.id), y = S.study.symbols;
   $('crumbs').replaceChildren(el('span', { className: 'mute', textContent: S.study.title }), ...(minutes(S.study) ? [el('span', { className: 'badge kind', textContent: `Intraday, ${barName(minutes(S.study))} bars`, title: 'Times are New York time, the start of each bar' })] : []), el('button', { type: 'button', id: 'ruleb', textContent: `${m.name}  \u25be`, title: 'Choose a rule', onclick: () => ruleTable('Rules in this study', (r) => { $('dlg').close(); go(link(S.study.id, r.id, S.sym)); }) }),
-    badge(m.verdict || m.status), ...(y.length > 1 ? [y.length < 9 ? el('span', { className: 'seg' }, ...y.map((s) => el('button', { type: 'button', textContent: s, 'aria-pressed': String(s === S.sym), onclick: () => go(link(S.study.id, S.rule.id, s)) }))) : el('select', { 'aria-label': 'Stock', onchange: (e) => go(link(S.study.id, S.rule.id, e.target.value)) }, ...y.map((s) => el('option', { textContent: s, selected: s === S.sym })))] : []),
+    badge(m.verdict || m.status), ...(y.length > 1 ? [y.length < 9 ? el('span', { className: 'seg' }, ...y.map((s) => el('button', { type: 'button', textContent: s, 'aria-pressed': String(s === S.sym), onclick: () => go(link(S.study.id, S.rule.id, s)) }))) : el('select', { 'aria-label': 'Stock', onchange: (e) => go(link(S.study.id, S.rule.id, e.target.value)) }, ...y.map((s) => el('option', { textContent: s, selected: s === S.sym }))), ...oneOf()] : []),
     el('button', { type: 'button', textContent: S.other ? `Compared with ${ruleMeta(S.other.id).name}` : 'Compare', onclick: () => ruleTable('Compare with', async (r) => { $('dlg').close(); try { S.other = r.id === S.rule.id ? null : await api('rule?' + q({ id: S.study.id, rule: r.id })); S.otherLine = S.other && S.mk ? await lineOf(r.id, S.mk) : null; } catch (e) { fail(e); } crumbs(); stats(); tools(); overlay(); view(); }) }),
     ...(S.other ? [el('button', { type: 'button', textContent: 'Stop comparing', onclick: () => { S.other = null; crumbs(); stats(); tools(); overlay(); view(); } })] : []));
   const w = words(S.rule.trades[0] || { side: 'long' }), sh = w[0] === 'Short', p = (k, v) => (v ? el('span', {}, el('b', { textContent: k + ' ' }), v) : null);

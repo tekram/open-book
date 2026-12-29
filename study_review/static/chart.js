@@ -9,6 +9,11 @@ export const day = (s, year = true) => `${MON[+s.slice(5, 7) - 1]} ${+s.slice(8,
 /** Bar length in minutes, null for daily bars. The same rule as minutes() in db.py. */
 export const minutes = (study) => { const m = /^(\d{1,3})(m|h)$/.exec(study.timeframe || ''); return m ? +m[1] * (m[2] === 'h' ? 60 : 1) : null; };
 export const barName = (m) => (!m ? 'daily' : m % 60 ? `${m}-minute` : m === 60 ? '1-hour' : `${m / 60}-hour`);
+/** '10-min': an average on an intraday chart counts bars of this length, not days. */
+let every = ''; const step = (D) => { const at = (s) => +s.slice(11, 13) * 60 + +s.slice(14, 16), n = D.length > 1 ? Math.abs(at(D[1]) - at(D[0])) : 0; return !n ? '' : n % 60 ? `${n}-min` : `${n / 60}-hour`; };
+const DOW = 'Sun Mon Tue Wed Thu Fri Sat'.split(' ');
+/** Intraday bars by day: [number of the day, first bar, last bar]. */
+const sessions = (D) => { const out = []; for (let i = 0; i < D.length; i++) { if (!i || D[i].slice(0, 10) !== D[i - 1].slice(0, 10)) out.push([out.length, i, i]); out[out.length - 1][2] = i; } return out; };
 /** How long a trade lasted, in words. */
 export function lasted(t) {
   if (t.entry_date.length < 11 || !t.exit_date || t.exit_date.slice(0, 10) !== t.entry_date.slice(0, 10)) return t.days == null ? '' : `${t.days} day${t.days === 1 ? '' : 's'}`;
@@ -68,7 +73,7 @@ export class Chart {
   destroy() { cancelAnimationFrame(this.raf); document.removeEventListener('s7:theme', this.mqf); this.ro.disconnect(); this.mq.removeEventListener('change', this.mqf); }
 
   /** bars = API reply. The view is kept when only the rule changes. */
-  setBars(bars) { cancelAnimationFrame(this.raf); this.d = bars; this.intra = (bars.dates[0] || '').length > 10; unit = this.intra ? 'bar' : 'day'; this.adr = null; this.ix = new Map(bars.dates.map((d, i) => [d, i])); this.view = [Math.max(0, bars.dates.length - 252), bars.dates.length]; }
+  setBars(bars) { cancelAnimationFrame(this.raf); this.d = bars; this.intra = (bars.dates[0] || '').length > 10; unit = this.intra ? 'bar' : 'day'; every = this.intra ? step(bars.dates) : ''; this.days = this.intra ? sessions(bars.dates) : []; this.adr = null; this.ix = new Map(bars.dates.map((d, i) => [d, i])); this.view = [Math.max(0, bars.dates.length - 252), bars.dates.length]; }
   /** o = {trades, passed, steps, other: {trades, steps} | null, notes: Set of dates, periods, show: Set of line names, label} */
   setOverlay(o) { this.o = o; this.cv.setAttribute('aria-label', o.label); this.draw(); }
   /** First bar on or after a date. */
@@ -135,7 +140,9 @@ export class Chart {
     const band = o.band && d.lines['EMA' + o.band.ema] ? o.band : null, NM = W0 > 620 && (o.show.size || band) ? 114 : 0;   // line names get their own margin, off the candles
     this.W = W0 - AX - NM; const W = this.W, AXX = W + NM, [a, b] = this.view, k = this.px(), X = (i) => (i - a + 0.5) * k, B = H - DATES - STRIP - 8, SY = H - DATES;
     const i0 = Math.max(0, Math.floor(a)), i1 = Math.min(d.dates.length - 1, Math.ceil(b)), show = [...o.show].filter((s) => d.lines[s]);
-    c.fillStyle = C('sheet'); c.fillRect(0, 0, W0, H); font(); c.textBaseline = 'middle'; this.hits = [];
+    c.fillStyle = C('sheet'); c.fillRect(0, 0, W0, H); font();
+    if (this.intra) { c.fillStyle = C('well'); c.globalAlpha = 0.6; for (const [n, s, e] of this.days) if (n % 2 && e >= i0 && s <= i1) { const x = Math.max(0, X(s) - k / 2); c.fillRect(x, TOP, Math.min(W, X(e) + k / 2) - x, SY - TOP); } c.globalAlpha = 1; }      // every second day is shaded
+    c.textBaseline = 'middle'; this.hits = [];
     // price range
     let lo = Infinity, hi = -Infinity;
     for (let i = i0; i <= i1; i++) { lo = Math.min(lo, d.low[i]); hi = Math.max(hi, d.high[i]); for (const s of show) for (const l of d.lines[s]) if (l[i] != null && !s.startsWith('SMA')) { lo = Math.min(lo, l[i]); hi = Math.max(hi, l[i]); } }
@@ -158,10 +165,15 @@ export class Chart {
     c.strokeStyle = C('grid'); c.lineWidth = 1; c.fillStyle = C('mute'); c.textAlign = 'left';
     for (const v of ticks(lo, hi, log)) { const y = Math.round(Y(v)) + 0.5; if (y < TOP || y > B) continue; c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke(); c.fillText('$' + (v < 10 ? +v.toFixed(2) : Math.round(v * 10) / 10), AXX + 6, y); }
     let last = -99; const span = b - a;
-    if (this.intra) for (let i = Math.max(1, i0); i <= i1; i++) {      // a line between days, and the hours when there is room
-      const q = d.dates[i], nd = q.slice(0, 10) !== d.dates[i - 1].slice(0, 10), hr = !nd && q.endsWith(':00') && k * (i1 - i0) > 0 && this.hourPx() > 58; if (!nd && !hr) continue;
-      const x = Math.round(X(i) - (nd ? k / 2 : 0)) + 0.5; c.strokeStyle = C(nd ? 'line' : 'grid'); if (nd ? k * 39 > 5 : true) { c.beginPath(); c.moveTo(x, TOP); c.lineTo(x, SY); c.stroke(); }
-      if (x - last > (nd ? 52 : 46) && x < W - 40) { c.fillStyle = C(nd ? 'ink' : 'mute'); c.fillText(nd ? day(q.slice(0, 10), false) : q.slice(11), x + 3, H - 9); last = x; }
+    if (this.intra) {      // each day is its own block: a line where it starts, its name under it, and the hours when there is room
+      const hours = this.hourPx() > 58, wide = k * (d.dates.length / Math.max(1, this.days.length)); font(600); const nw = c.measureText('Wed, Nov 30').width; font();
+      for (const [n, s, e] of this.days) {
+        if (e < i0 || s > i1) continue; const x1 = Math.max(0, X(s) - k / 2), x2 = Math.min(W, X(e) + k / 2);
+        if (s > i0 && wide > 5) { const x = Math.round(x1) + 0.5; c.strokeStyle = C(wide < nw + 10 ? 'line' : 'ind1'); c.beginPath(); c.moveTo(x, TOP); c.lineTo(x, wide < nw + 10 ? SY : H); c.stroke(); }
+        let free = x1; const name = DOW[new Date(d.dates[s].slice(0, 10) + 'T12:00').getDay()] + ', ' + day(d.dates[s].slice(0, 10), false), full = x2 - x1 > nw + 10;
+        if (full || (wide < nw + 10 && x1 - last > nw)) { c.fillStyle = C('ink'); font(600); c.fillText(name, hours || !full ? x1 + 5 : (x1 + x2 - c.measureText(name).width) / 2, H - 9); font(); last = x1; free = x1 + nw + 10; }
+        if (hours) for (let i = Math.max(s + 1, i0); i <= Math.min(e, i1); i++) if (d.dates[i].endsWith(':00')) { const x = Math.round(X(i)) + 0.5; c.strokeStyle = C('grid'); c.beginPath(); c.moveTo(x, TOP); c.lineTo(x, SY); c.stroke(); if (x > free && x < x2 - 36) { c.fillStyle = C('mute'); c.fillText(d.dates[i].slice(11), x + 3, H - 9); } }
+      }
     }
     else for (let i = Math.max(1, i0); i <= i1; i++) {
       const p = d.dates[i - 1], q = d.dates[i], yr = p.slice(0, 4) !== q.slice(0, 4), mo = p.slice(5, 7) !== q.slice(5, 7); if (!(yr || (mo && span < 700))) continue;
@@ -240,7 +252,7 @@ export class Chart {
 
 /** What the two ends of a trade are called. */
 export function words(t) { return t.side === 'trim' ? ['Trim', 'Refill'] : t.side === 'short' ? ['Short', 'Cover'] : ['Buy', 'Sell']; }
-export function name(k) { const m = /^(EMA|SMA)(\d+)$/.exec(k); return m ? (m[1] === 'EMA' ? `${m[2]} EMA` : `${m[2]}-${unit} average`) : k.startsWith('BB') ? 'Bollinger Bands' : k; }
+export function name(k) { const m = /^(EMA|SMA)(\d+)$/.exec(k); return m ? (m[1] === 'EMA' ? `${m[2]} EMA${every && ` (${every})`}` : `${m[2]}-${unit} average`) : k.startsWith('BB') ? 'Bollinger Bands' : k; }
 function ticks(lo, hi, log) {
   if (log) { const out = []; for (let e = Math.floor(Math.log10(lo)); e <= Math.ceil(Math.log10(hi)); e++) for (const m of hi / lo > 12 ? [1, 2, 5] : [1, 1.5, 2, 3, 4, 5, 7]) out.push(m * 10 ** e); return out; }
   const raw = (hi - lo) / 6, p = 10 ** Math.floor(Math.log10(raw)), st = [1, 2, 2.5, 5, 10].find((m) => m * p >= raw) * p, out = []; for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) out.push(v); return out;
